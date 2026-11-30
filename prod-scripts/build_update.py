@@ -1,0 +1,145 @@
+"""Build a paste-proof PowerShell update script for Fakieh production.
+
+    python prod-scripts/build_update.py <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
+
+Each <file> (path from the repo root) is shipped as it is in the working tree. The script only writes
+when every file on the server equals that file at one of the base commits (line endings ignored), or
+already equals the new version (a second run changes nothing). Anything else: it stops, changes nothing,
+and prints the server's hashes.
+
+The server's state is backed up first and a rollback script is written next to the backup.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def norm_hash(data: bytes) -> str:
+    return hashlib.sha256(data.replace(b"\r\n", b"\n").lstrip(b"\xef\xbb\xbf")).hexdigest()
+
+
+def at_commit(commit: str, path: str):
+    out = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=ROOT, capture_output=True)
+    return out.stdout if out.returncode == 0 else None
+
+
+def chunks(text: str, width: int = 120):
+    return "\n".join(text[i:i + width] for i in range(0, len(text), width))
+
+
+def main() -> int:
+    if len(sys.argv) < 5:
+        print(__doc__)
+        return 2
+    name, out, bases, files = sys.argv[1], Path(sys.argv[2]), sys.argv[3].split(","), sys.argv[4:]
+    head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    entries = []
+    for rel in files:
+        new = (ROOT / rel).read_bytes().replace(b"\r\n", b"\n")
+        accepted = sorted({norm_hash(b) for b in (at_commit(c, rel) for c in bases) if b is not None})
+        if not accepted:
+            print(f"{rel}: not found at any base commit")
+            return 2
+        entries.append((rel, norm_hash(new), accepted, base64.b64encode(new).decode()))
+
+    lines = [
+        f"# {name}",
+        f"# Built from Fakieh_hercules {head} on bases {', '.join(bases)}. Paste into an Administrator",
+        "# PowerShell on the server, or save as a .ps1 and run it. Safe to run twice.",
+        "& {",
+        "$ErrorActionPreference = 'Stop'",
+        "# The app folder: from the Fakieh_backend service, else the known path.",
+        "$App = ''",
+        "try { $d = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Fakieh_backend\\Parameters' "
+        "-ErrorAction Stop).AppDirectory; if ($d -and ((Split-Path $d -Leaf) -eq 'Backend')) { $App = Split-Path $d -Parent } } catch {}",
+        "if (-not $App) { $App = 'C:\\Users\\Hercu\\OneDrive\\Desktop\\main_code\\fakieh_27aug\\fakieh_27aug' }",
+        "if ($env:FAKIEH_APP_DIR) { $App = $env:FAKIEH_APP_DIR }",
+        "Write-Host \"App folder: $App\"",
+        "if (-not (Test-Path (Join-Path $App 'Backend\\app.py'))) { Write-Host 'STOP: Backend\\app.py is not in that folder. Nothing changed.' -ForegroundColor Red; return }",
+        "function Get-NormHash([string]$Path) {",
+        "  $b = [IO.File]::ReadAllBytes($Path)",
+        "  if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $b = $b[3..($b.Length - 1)] }",
+        "  $t = [Text.Encoding]::UTF8.GetString($b).Replace(\"`r`n\", \"`n\")",
+        "  $s = [Security.Cryptography.SHA256]::Create()",
+        "  return (($s.ComputeHash([Text.Encoding]::UTF8.GetBytes($t)) | ForEach-Object { $_.ToString('x2') }) -join '')",
+        "}",
+        "$Files = @(",
+    ]
+    for i, (rel, new_hash, accepted, b64) in enumerate(entries):
+        sep = "," if i < len(entries) - 1 else ""
+        lines += [
+            "  @{ Path = '" + rel.replace("/", "\\") + "'; New = '" + new_hash + "'; Base = @('" + "','".join(accepted) + "'); Data = @'",
+            chunks(b64),
+            "'@ }" + sep,
+        ]
+    lines += [
+        ")",
+        "# 1. Check every file before touching any.",
+        "$todo = @(); $bad = 0",
+        "foreach ($f in $Files) {",
+        "  $p = Join-Path $App $f.Path",
+        "  if (-not (Test-Path $p)) { Write-Host \"  MISSING  $($f.Path)\" -ForegroundColor Red; $bad++; continue }",
+        "  $h = Get-NormHash $p",
+        "  if ($h -eq $f.New) { Write-Host \"  already new  $($f.Path)\" }",
+        "  elseif ($f.Base -contains $h) { Write-Host \"  will update  $($f.Path)\"; $todo += $f }",
+        "  else { Write-Host \"  UNEXPECTED  $($f.Path)  sha256=$h\" -ForegroundColor Red; $bad++ }",
+        "}",
+        "if ($bad -gt 0) { Write-Host 'STOP: the server has a version of these files this update was not built for. Nothing changed. Send this output back.' -ForegroundColor Red; return }",
+        f"if ($todo.Count -eq 0) {{ Write-Host '{name}: already installed, nothing to do.' -ForegroundColor Green; return }}",
+        "# 2. Back up the server's files and write the rollback script next to them.",
+        "$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'",
+        f"$bk = Join-Path 'C:\\ProgramData\\FakiehHercules\\backups' (\"{name}-\" + $stamp)",
+        "New-Item -ItemType Directory -Force -Path $bk | Out-Null",
+        "$rb = @('& {', \"`$ErrorActionPreference = 'Stop'\")",
+        "foreach ($f in $todo) {",
+        "  $src = Join-Path $App $f.Path; $dst = Join-Path $bk $f.Path",
+        "  New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null",
+        "  Copy-Item -LiteralPath $src -Destination $dst -Force",
+        "  $rb += \"Copy-Item -LiteralPath '$dst' -Destination '$src' -Force\"",
+        "}",
+        "$rb += \"foreach (`$s in 'Fakieh_backend','Fakieh_frontend') { if (Get-Service `$s -ErrorAction SilentlyContinue) { Restart-Service `$s -Force; Write-Host \"\"restarted `$s\"\" } }\"",
+        "$rb += \"Write-Host 'Rollback done: the files are back as they were before the update.' -ForegroundColor Green\"",
+        "$rb += '}'",
+        "Set-Content -Path (Join-Path $bk 'ROLLBACK.ps1') -Value $rb -Encoding UTF8",
+        "Write-Host \"Backup: $bk\"",
+        "# 3. Write the new files and check them.",
+        "foreach ($f in $todo) {",
+        "  $p = Join-Path $App $f.Path",
+        "  [IO.File]::WriteAllBytes($p, [Convert]::FromBase64String(($f.Data -replace '\\s', '')))",
+        "  if ((Get-NormHash $p) -ne $f.New) { Write-Host \"FAILED to write $($f.Path). Run $bk\\ROLLBACK.ps1\" -ForegroundColor Red; return }",
+        "  Write-Host \"  updated  $($f.Path)\"",
+        "}",
+        "# 4. Restart the app so the backend loads the new code.",
+        "foreach ($s in 'Fakieh_backend','Fakieh_frontend') {",
+        "  if (Get-Service $s -ErrorAction SilentlyContinue) { Restart-Service $s -Force; Write-Host \"restarted $s\" } else { Write-Host \"service $s not found (not restarted)\" -ForegroundColor Yellow }",
+        "}",
+        "# 5. Ask the running backend.",
+        "$Api = 'http://127.0.0.1:5000/api'; if ($env:FAKIEH_API_PORT) { $Api = \"http://127.0.0.1:$($env:FAKIEH_API_PORT)/api\" }",
+        "$ok = $false",
+        "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
+        "  Start-Sleep -Seconds 2",
+        "  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri \"$Api/weighbridge-orders?status=open\"; $ok = ($r.StatusCode -eq 200) } catch {}",
+        "}",
+        "if (-not $ok) { Write-Host \"CHECK FAILED: the backend does not answer at $Api. To undo: run $bk\\ROLLBACK.ps1\" -ForegroundColor Red; return }",
+        "$probe = '{\"dry_run\": true, \"rows\": [{\"row\": 7, \"farm_code\": 34, \"farm_name\": \"Check\", \"quantity_exp\": 15, \"feed_code\": 102010008, \"feed_name\": \"Check\", \"production_num\": 1}]}'",
+        "$r = Invoke-RestMethod -Method Post -TimeoutSec 20 -ContentType 'application/json' -Uri \"$Api/weighbridge-orders/import\" -Body $probe",
+        "if ($r.dry_run -and $r.rows -eq 1 -and $r.error_count -eq 0) { Write-Host 'Backend import check passed (dry run, nothing saved).' -ForegroundColor Green } else { Write-Host \"CHECK FAILED: $($r | ConvertTo-Json -Compress)\" -ForegroundColor Red; return }",
+        f"Write-Host '{name}: installed. Open Management > Orders and import the .xlsm sheet.' -ForegroundColor Green",
+        "}",
+    ]
+    # The blank line at the end runs the block when it is pasted into a console.
+    out.write_text("\n".join(lines) + "\n\n", encoding="utf-8")
+    print(f"wrote {out} ({out.stat().st_size} bytes) for {len(entries)} files")
+    for rel, new_hash, accepted, _ in entries:
+        print(f"  {rel}: accepts {len(accepted)} base version(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
