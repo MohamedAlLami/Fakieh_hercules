@@ -12,6 +12,7 @@ The server's state is backed up first and a rollback script is written next to t
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import subprocess
 import sys
@@ -46,7 +47,7 @@ def main() -> int:
         if not accepted:
             print(f"{rel}: not found at any base commit")
             return 2
-        entries.append((rel, norm_hash(new), accepted, base64.b64encode(new).decode()))
+        entries.append((rel, norm_hash(new), accepted, base64.b64encode(gzip.compress(new, 9, mtime=0)).decode()))
 
     lines = [
         f"# {name}",
@@ -62,8 +63,8 @@ def main() -> int:
         "if ($env:FAKIEH_APP_DIR) { $App = $env:FAKIEH_APP_DIR }",
         "Write-Host \"App folder: $App\"",
         "if (-not (Test-Path (Join-Path $App 'Backend\\app.py'))) { Write-Host 'STOP: Backend\\app.py is not in that folder. Nothing changed.' -ForegroundColor Red; return }",
-        "function Get-NormHash([string]$Path) {",
-        "  $b = [IO.File]::ReadAllBytes($Path)",
+        "function Get-NormHash([string]$Path) { return (Get-BytesHash ([IO.File]::ReadAllBytes($Path))) }",
+        "function Get-BytesHash([byte[]]$b) {",
         "  if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $b = $b[3..($b.Length - 1)] }",
         "  $t = [Text.Encoding]::UTF8.GetString($b).Replace(\"`r`n\", \"`n\")",
         "  $s = [Security.Cryptography.SHA256]::Create()",
@@ -92,6 +93,17 @@ def main() -> int:
         "}",
         "if ($bad -gt 0) { Write-Host 'STOP: the server has a version of these files this update was not built for. Nothing changed. Send this output back.' -ForegroundColor Red; return }",
         f"if ($todo.Count -eq 0) {{ Write-Host '{name}: already installed, nothing to do.' -ForegroundColor Green; return }}",
+        "# 1b. Unpack every new file in memory and check it, so a damaged copy-paste changes nothing.",
+        "foreach ($f in $todo) {",
+        "  try {",
+        "    $zip = New-Object IO.MemoryStream(,[Convert]::FromBase64String(($f.Data -replace '\\s', '')))",
+        "    $gz = New-Object IO.Compression.GZipStream($zip, [IO.Compression.CompressionMode]::Decompress)",
+        "    $raw = New-Object IO.MemoryStream; $gz.CopyTo($raw); $gz.Close()",
+        "    $f.Bytes = $raw.ToArray()",
+        "  } catch { $f.Bytes = $null }",
+        "  if ($null -eq $f.Bytes -or (Get-BytesHash $f.Bytes) -ne $f.New) { Write-Host \"STOP: the pasted text for $($f.Path) is damaged. Copy the whole block again. Nothing changed.\" -ForegroundColor Red; return }",
+        "}",
+        "Write-Host '  pasted files check out'",
         "# 2. Back up the server's files and write the rollback script next to them.",
         "$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'",
         f"$bk = Join-Path 'C:\\ProgramData\\FakiehHercules\\backups' (\"{name}-\" + $stamp)",
@@ -111,7 +123,7 @@ def main() -> int:
         "# 3. Write the new files and check them.",
         "foreach ($f in $todo) {",
         "  $p = Join-Path $App $f.Path",
-        "  [IO.File]::WriteAllBytes($p, [Convert]::FromBase64String(($f.Data -replace '\\s', '')))",
+        "  [IO.File]::WriteAllBytes($p, $f.Bytes)",
         "  if ((Get-NormHash $p) -ne $f.New) { Write-Host \"FAILED to write $($f.Path). Run $bk\\ROLLBACK.ps1\" -ForegroundColor Red; return }",
         "  Write-Host \"  updated  $($f.Path)\"",
         "}",
