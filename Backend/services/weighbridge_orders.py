@@ -206,6 +206,39 @@ def delete(order_id: int, engine=None) -> None:
         conn.exec_driver_sql("DELETE FROM public.weighbridge_orders WHERE id = %(i)s", {"i": int(order_id)})
 
 
+DELETE_MANY_MAX = 20000
+
+
+def clean_ids(ids) -> list:
+    """The ids of the ticked rows: whole numbers, each once. Anything else is refused."""
+    if not isinstance(ids, list) or not ids:
+        raise OrderError("select the orders to delete")
+    if len(ids) > DELETE_MANY_MAX:
+        raise OrderError(f"select at most {DELETE_MANY_MAX} orders at a time")
+    out = []
+    for value in ids:
+        if isinstance(value, bool) or not str(value).strip().isdigit():
+            raise OrderError("order ids must be whole numbers")
+        out.append(int(str(value).strip()))
+    return sorted(set(out))
+
+
+def delete_many(ids, engine=None) -> dict:
+    """Delete the ticked orders that are open, in one go. An order a truck is using, or a closed
+    one, is locked (the same rule as deleting one order) and stays. Unknown ids are counted."""
+    ids = clean_ids(ids)
+    engine = engine or _engine()
+    ensure_tables(engine)
+    with engine.begin() as conn:
+        rows = conn.exec_driver_sql(
+            "SELECT id, status FROM public.weighbridge_orders WHERE id = ANY(%(ids)s) FOR UPDATE", {"ids": ids}
+        ).fetchall()
+        open_ids = [int(r[0]) for r in rows if r[1] == "open"]
+        if open_ids:
+            conn.exec_driver_sql("DELETE FROM public.weighbridge_orders WHERE id = ANY(%(ids)s)", {"ids": open_ids})
+    return {"deleted": len(open_ids), "locked": len(rows) - len(open_ids), "missing": len(ids) - len(rows)}
+
+
 def attach(order_no: int, trip_id: int, engine=None) -> dict:
     """A truck trip takes the order: open -> in_progress. Raises if it is not open any more."""
     engine = engine or _engine()

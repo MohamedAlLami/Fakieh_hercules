@@ -74,6 +74,16 @@ class ImportPlanTests(unittest.TestCase):
         self.assertNotIn("feed_name", wo.plan_import([row()])["items"][0])
 
 
+class DeleteManyIdsTests(unittest.TestCase):
+    def test_ids_are_whole_numbers_each_once(self):
+        self.assertEqual([3, 7, 12], wo.clean_ids([12, "7", 3, 7, " 3 "]))
+
+    def test_bad_selections_are_refused(self):
+        for bad in (None, [], "1,2", [1, "x"], [1, True], [1.5], [-1], list(range(wo.DELETE_MANY_MAX + 1))):
+            with self.assertRaises(wo.OrderError):
+                wo.clean_ids(bad)
+
+
 class ImportClashTests(unittest.TestCase):
     item = {"row": 9, "order_no": 5, "product_code": "102030002", "farm_code": "4074"}
 

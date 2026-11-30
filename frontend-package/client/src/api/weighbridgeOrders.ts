@@ -86,6 +86,19 @@ export async function deleteWeighbridgeOrder(id: number): Promise<void> {
   await parse(await fetch(`${BASE}/${id}`, { method: "DELETE" }));
 }
 
+/** Delete the ticked orders. Only open ones are deleted; on site and closed ones are locked and stay. */
+export async function deleteWeighbridgeOrders(
+  ids: number[]
+): Promise<{ deleted: number; locked: number; missing: number }> {
+  return parse(
+    await fetch(`${BASE}/delete-many`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    })
+  );
+}
+
 /** Every client, for the dropdown (the clients list is paged, so read all pages). */
 export async function fetchAllClients(signal?: AbortSignal): Promise<ClientOption[]> {
   const out: ClientOption[] = [];

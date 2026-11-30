@@ -88,6 +88,17 @@ def import_orders():
         return _fail(e, "Failed to import the orders")
 
 
+@weighbridge_order_bp.route("/delete-many", methods=["POST"])
+def delete_many_orders():
+    """Delete the ticked orders. Body: {"ids": [...]}. Only open orders are deleted; the answer
+    says how many: {"deleted", "locked" (on site or closed, left as they are), "missing"}."""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        return jsonify(wo.delete_many(data.get("ids"))), 200
+    except Exception as e:
+        return _fail(e, "Failed to delete the orders")
+
+
 @weighbridge_order_bp.route("", methods=["POST"])
 @weighbridge_order_bp.route("/", methods=["POST"])
 def create_order():

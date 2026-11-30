@@ -12,6 +12,7 @@ import { exportTableToExcel, type ExportColumn } from '../../utils/exportTable'
 import {
   createWeighbridgeOrder,
   deleteWeighbridgeOrder,
+  deleteWeighbridgeOrders,
   fetchAllClients,
   fetchWeighbridgeOrders,
   importWeighbridgeOrders,
@@ -67,6 +68,8 @@ export default function WeighbridgeOrders(): JSX.Element {
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [toDelete, setToDelete] = useState<WeighbridgeOrder | null>(null)
+  // Delete the ticked orders (only open ones can be deleted).
+  const [bulkDelete, setBulkDelete] = useState<{ open: number[]; locked: number } | null>(null)
   // Import from the planning Excel sheet.
   const fileInput = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
@@ -219,6 +222,28 @@ export default function WeighbridgeOrders(): JSX.Element {
     }
   }
 
+  const askBulkDelete = () => {
+    const ticked = shown.filter((o) => selection.selected.has(o.id))
+    const open = ticked.filter((o) => o.status === 'open').map((o) => o.id)
+    setBulkDelete({ open, locked: ticked.length - open.length })
+  }
+
+  const confirmBulkDelete = async () => {
+    if (!bulkDelete || bulkDelete.open.length === 0) return
+    setSaving(true)
+    setError(null)
+    try {
+      await deleteWeighbridgeOrders(bulkDelete.open)
+      selection.clear()
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not delete the orders')
+    } finally {
+      setBulkDelete(null)
+      setSaving(false)
+    }
+  }
+
   // What gets printed or exported: the ticked orders, or every order shown when none is ticked.
   const ordersTable = () => {
     const rows = rowsToPrint(shown, selection.selected, (o) => o.id)
@@ -346,6 +371,18 @@ export default function WeighbridgeOrders(): JSX.Element {
               <FileSpreadsheet className="h-4 w-4 mr-2" />
               {selection.count > 0 ? `Export selected (${selection.count})` : 'Export Excel'}
             </Button>
+            {selection.count > 0 && (
+              <Button
+                variant="outline"
+                onClick={askBulkDelete}
+                disabled={saving}
+                className="border-red-500/60 text-red-400 light:border-red-300 light:text-red-600 hover:bg-red-600/10 light:hover:bg-red-50"
+                data-testid="wb-orders-delete-selected"
+              >
+                <Trash2 className="h-4 w-4 mr-2" />
+                {`Delete selected (${selection.count})`}
+              </Button>
+            )}
             <input
               ref={fileInput}
               type="file"
@@ -620,6 +657,47 @@ export default function WeighbridgeOrders(): JSX.Element {
               <Button onClick={() => setImportResult(null)} className="bg-cyan-600 text-white hover:bg-cyan-700" data-testid="orders-import-close">
                 Close
               </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bulkDelete && (
+        <div className="fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4" data-testid="wb-orders-delete-selected-dialog">
+          <div className="bg-slate-900 light:bg-white text-white light:text-gray-900 rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-red-600/20 rounded-full">
+                <Trash2 className="w-6 h-6 text-red-400" />
+              </div>
+              <h2 className="text-xl font-semibold">
+                {bulkDelete.open.length > 0
+                  ? `Delete ${bulkDelete.open.length.toLocaleString()} ${bulkDelete.open.length === 1 ? 'order' : 'orders'}`
+                  : 'Nothing to delete'}
+              </h2>
+            </div>
+            <p className="text-slate-300 light:text-gray-600">
+              {bulkDelete.open.length > 0 && 'The selected open orders will be deleted. This cannot be undone.'}
+              {bulkDelete.locked > 0 &&
+                ` ${bulkDelete.locked.toLocaleString()} selected ${bulkDelete.locked === 1 ? 'order is' : 'orders are'} on site or closed, so ${bulkDelete.locked === 1 ? 'it stays' : 'they stay'}.`}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="ghost"
+                onClick={() => setBulkDelete(null)}
+                className="text-slate-300 light:text-gray-600 hover:text-white light:hover:text-gray-900"
+              >
+                Cancel
+              </Button>
+              {bulkDelete.open.length > 0 && (
+                <Button
+                  onClick={() => void confirmBulkDelete()}
+                  disabled={saving}
+                  className="bg-red-600 hover:bg-red-700 text-white"
+                  data-testid="wb-orders-delete-selected-confirm"
+                >
+                  {saving ? 'Deleting...' : `Delete ${bulkDelete.open.length.toLocaleString()}`}
+                </Button>
+              )}
             </div>
           </div>
         </div>
