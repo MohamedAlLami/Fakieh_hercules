@@ -349,7 +349,7 @@ export default function WeighbridgeOrders(): JSX.Element {
             <input
               ref={fileInput}
               type="file"
-              accept=".xlsx"
+              accept=".xlsx,.xlsm"
               className="hidden"
               onChange={(e) => void handleImportFile(e.target.files?.[0])}
               data-testid="orders-import-file"
@@ -358,7 +358,7 @@ export default function WeighbridgeOrders(): JSX.Element {
               variant="outline"
               onClick={() => fileInput.current?.click()}
               disabled={importing}
-              title="Import orders from the planning Excel sheet (farm_code, farm_name, Quantity_exp, feed_code, prodiction_num)"
+              title="Import orders from the monthly planning Excel sheet (.xlsm or .xlsx: farm code, Farm name, Formula Cods, QTYs, Order Number)"
               className="border-slate-600 text-slate-300 light:border-gray-300 light:text-gray-700 hover:bg-slate-700 light:hover:bg-gray-100"
               data-testid="orders-import"
             >
@@ -603,7 +603,7 @@ export default function WeighbridgeOrders(): JSX.Element {
                 </table>
                 {importResult.result.unknown_products.length > 0 && (
                   <p className="text-amber-300 light:text-amber-700" data-testid="orders-import-unknown">
-                    These product codes are not in the material list yet, so their orders have no product name:{' '}
+                    These product codes are not in the material list yet, so their orders use the product name from the sheet, if it has one:{' '}
                     {importResult.result.unknown_products.map((u) => `${u.code} (${u.orders})`).join(', ')}.
                   </p>
                 )}

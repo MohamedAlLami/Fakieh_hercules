@@ -115,6 +115,8 @@ export interface OrderImportRow {
   farm_name: unknown;
   quantity_exp: unknown;
   feed_code: unknown;
+  /** The sheet's product name (Feed Types); used when the material list has no name for the code. */
+  feed_name?: unknown;
   production_num: unknown;
 }
 

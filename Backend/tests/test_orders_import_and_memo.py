@@ -59,6 +59,35 @@ class ImportPlanTests(unittest.TestCase):
         with self.assertRaises(wo.OrderError):
             wo.plan_import(None)
 
+    def test_monthly_sheet_row_with_its_feed_name(self):
+        # F/PRO/01 "Monthly Feed Requirements": Order Number restarts at 1, QTYs in tonnes.
+        plan = wo.plan_import([row(row=7, farm_code=34, farm_name="Taima production (3)", quantity_exp=15,
+                                   feed_code=102010008, feed_name="  GP - Production 2  Female line ",
+                                   production_num=1)])
+        self.assertEqual([], plan["errors"])
+        item = plan["items"][0]
+        self.assertEqual((7, 1, "102010008", 15000.0, "34", "GP - Production 2 Female line"),
+                         (item["row"], item["order_no"], item["product_code"], item["quantity_kg"],
+                          item["farm_code"], item["feed_name"]))
+
+    def test_no_feed_name_column_adds_nothing(self):
+        self.assertNotIn("feed_name", wo.plan_import([row()])["items"][0])
+
+
+class ImportClashTests(unittest.TestCase):
+    item = {"row": 9, "order_no": 5, "product_code": "102030002", "farm_code": "4074"}
+
+    def test_same_farm_and_product_is_the_same_order(self):
+        self.assertIsNone(wo.clash_reason(self.item, {"product_code": "102030002", "farm_code": "4074",
+                                                      "client_name": "Alaflaj - 4074"}))
+
+    def test_another_farm_or_product_under_the_same_number_is_reported(self):
+        for other in ({"product_code": "102030002", "farm_code": "471"},
+                      {"product_code": "102040007", "farm_code": "4074"}):
+            reason = wo.clash_reason(self.item, dict(other, client_name="Tarba (2) - 471"))
+            self.assertIn("order 5 already exists for Tarba (2) - 471", reason)
+            self.assertIn("not imported", reason)
+
 
 TRIP = {
     "id": 7, "ticket": "TE-BE722FC0", "truck_plate": "DEMO-1002", "truck_company": "Demo Haulage",

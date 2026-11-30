@@ -69,7 +69,8 @@ def get_order(order_no: int):
 @weighbridge_order_bp.route("/import", methods=["POST"])
 def import_orders():
     """Orders from the planning Excel sheet. Body: {"rows": [{farm_code, farm_name, quantity_exp,
-    feed_code, production_num, row}], "dry_run": bool}. Existing order numbers are left alone."""
+    feed_code, feed_name, production_num, row}], "dry_run": bool}. An order number already stored
+    for the same farm and product is left alone; one stored for another farm or product is an error."""
     data = request.get_json(force=True, silent=True) or {}
     try:
         plan = wo.plan_import(data.get("rows"))
@@ -78,7 +79,10 @@ def import_orders():
         if data.get("dry_run"):
             summary.update(created=0, already_there=0, new_clients=0, unknown_products=[], dry_run=True)
             return jsonify(summary), 200
-        summary.update(wo.import_orders(plan["items"], lambda code: resolve_material_name(code) or ""))
+        done = wo.import_orders(plan["items"], lambda code: resolve_material_name(code) or "")
+        clashes = done.pop("clashes", [])
+        errors = sorted(plan["errors"] + clashes, key=lambda e: e["row"])
+        summary.update(done, errors=errors[:200], error_count=len(errors))
         return jsonify(summary), 200
     except Exception as e:
         return _fail(e, "Failed to import the orders")

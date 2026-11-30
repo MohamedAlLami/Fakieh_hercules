@@ -242,8 +242,12 @@ def close(trip_id: int, engine=None) -> None:
 
 
 # ---- import from the planning Excel sheet ----
-# Columns of the sheet: farm_code, farm_name, date_exp, Quantity_exp, feed_code, prodiction_num.
-# One row is one order: order number = prodiction_num, product = feed_code, client = the farm.
+# Two layouts are read by the browser (utils/readOrdersSheet.ts) and arrive here as the same rows:
+#   old:  farm_code, farm_name, date_exp, Quantity_exp, feed_code, prodiction_num
+#   new (monthly F/PRO/01 "Monthly Feed Requirements", sheet "prog"):
+#         farm code, Farm name, Formula Cods, Feed Types, QTYs, Order Number
+# One row is one order: order number = prodiction_num / Order Number, product = feed_code /
+# Formula Cods, client = the farm. feed_name (Feed Types) names a product the material list lacks.
 
 DEFAULT_IMPORT_QTY_KG = 25000.0
 IMPORT_MAX_ROWS = 20000
@@ -330,28 +334,48 @@ def plan_import(rows) -> dict:
             continue
         seen[order_no] = row_no
         farm_name = " ".join(str(raw.get("farm_name") or "").split())
-        items.append({
+        item = {
             "row": row_no, "order_no": order_no, "product_code": product_code[:50],
             "quantity_kg": quantity, "farm_code": farm_code[:100], "farm_name": farm_name[:200],
             "client_name": import_client_name(farm_name, farm_code),
-        })
+        }
+        feed_name = " ".join(str(raw.get("feed_name") or "").split())[:200]
+        if feed_name:
+            item["feed_name"] = feed_name
+        items.append(item)
     return {"items": items, "errors": errors}
 
 
-def import_orders(items, product_name_of, engine=None) -> dict:
-    """Store the planned orders. Orders whose number is already there are left exactly as they are,
-    so the same sheet can be imported again and again. A farm that is not in Clients yet is added.
+def clash_reason(item: dict, existing: dict):
+    """An order number that is already stored. Same farm and product: the same order, imported
+    before (None). Anything else is a different order that wants the same number: say why."""
+    if existing["product_code"] == item["product_code"] and existing["farm_code"] == item["farm_code"]:
+        return None
+    return (f"order {item['order_no']} already exists for {existing['client_name'] or 'another client'}, "
+            f"product {existing['product_code']}; not imported")
 
-    product_name_of(code) -> name or "" (the material list).
+
+def import_orders(items, product_name_of, engine=None) -> dict:
+    """Store the planned orders. An order whose number is already there for the same farm and
+    product is left exactly as it is, so the same sheet can be imported again and again. A number
+    that is already there for another farm or product is not imported and is reported in
+    "clashes" (row, reason), never skipped in silence. A farm that is not in Clients yet is added.
+
+    product_name_of(code) -> name or "" (the material list). The sheet's feed name is used when
+    the material list has no name for the code.
     """
     engine = engine or _engine()
     ensure_tables(engine)
     created, existing, new_clients = 0, 0, 0
-    unknown_products = {}
+    unknown_products, clashes = {}, []
     with engine.begin() as conn:
         conn.exec_driver_sql("LOCK TABLE public.weighbridge_orders IN SHARE ROW EXCLUSIVE MODE")
-        have = {int(r[0]) for r in conn.exec_driver_sql(
-            "SELECT order_no FROM public.weighbridge_orders").fetchall()}
+        have = {}
+        for r in conn.exec_driver_sql(
+                "SELECT o.order_no, o.product_code, o.client_name, c.client_number "
+                "FROM public.weighbridge_orders o LEFT JOIN public.clients c ON c.id = o.client_id").fetchall():
+            have[int(r[0])] = {"product_code": str(r[1] or "").strip(), "client_name": r[2] or "",
+                               "farm_code": str(r[3] or "").strip()}
         clients = {}
         for r in conn.exec_driver_sql(
                 "SELECT id, client_number FROM public.clients WHERE client_number IS NOT NULL ORDER BY id DESC"
@@ -360,7 +384,11 @@ def import_orders(items, product_name_of, engine=None) -> dict:
         names = {}
         for item in items:
             if item["order_no"] in have:
-                existing += 1
+                reason = clash_reason(item, have[item["order_no"]])
+                if reason:
+                    clashes.append({"row": item["row"], "reason": reason})
+                else:
+                    existing += 1
                 continue
             client_id = clients.get(item["farm_code"])
             if client_id is None:
@@ -380,12 +408,14 @@ def import_orders(items, product_name_of, engine=None) -> dict:
                 "INSERT INTO public.weighbridge_orders "
                 "(order_no, product_code, product_name, quantity_kg, client_id, client_name) "
                 "VALUES (%(n)s, %(pc)s, %(pn)s, %(q)s, %(ci)s, %(cn)s)",
-                {"n": item["order_no"], "pc": code, "pn": names[code], "q": item["quantity_kg"],
-                 "ci": client_id, "cn": item["client_name"]},
+                {"n": item["order_no"], "pc": code, "pn": names[code] or item.get("feed_name", ""),
+                 "q": item["quantity_kg"], "ci": client_id, "cn": item["client_name"]},
             )
-            have.add(item["order_no"])
+            have[item["order_no"]] = {"product_code": code, "client_name": item["client_name"],
+                                      "farm_code": item["farm_code"]}
             created += 1
     return {
         "created": created, "already_there": existing, "new_clients": new_clients,
         "unknown_products": [{"code": c, "orders": n} for c, n in sorted(unknown_products.items())],
+        "clashes": clashes,
     }
