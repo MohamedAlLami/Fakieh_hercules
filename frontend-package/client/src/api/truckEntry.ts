@@ -208,9 +208,11 @@ export async function createTruckWeighOrder(
 
 export async function fetchSilosForMaterial(
   materialCode: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  orderOnly?: boolean
 ): Promise<SilosForMaterial> {
-  const res = await fetch(`${BASE}/silos?material_code=${encodeURIComponent(materialCode)}`, { signal });
+  const qs = `material_code=${encodeURIComponent(materialCode)}${orderOnly ? "&order_only=1" : ""}`;
+  const res = await fetch(`${BASE}/silos?${qs}`, { signal });
   const data = await parseJson<Partial<SilosForMaterial>>(res);
   return {
     matching: data.matching ?? [],

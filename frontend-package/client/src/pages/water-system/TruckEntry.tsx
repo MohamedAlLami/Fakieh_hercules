@@ -203,6 +203,7 @@ export default function TruckEntry() {
     [wbOrders]
   );
   const selectedOrder = wbOrders.find((o) => String(o.order_no) === newOrderNo) ?? null;
+  const isOrderSelected = Boolean(selectedOrder);
 
   const driverOptions = useMemo(
     () => [
@@ -237,16 +238,20 @@ export default function TruckEntry() {
 
   const selectedTruck = truckData.find((t) => String(t.id) === newTruckId);
   const selectedMaterial = selectableMaterials.find((m) => m.code === newMaterialCode);
+  const visibleSilos = useMemo<SilosForMaterial>(
+    () => (isOrderSelected ? { ...silos, unassigned: [], tempFree: [] } : silos),
+    [silos, isOrderSelected]
+  );
   const selectedSilo = [
-    ...silos.matching,
-    ...silos.unassigned,
-    ...silos.tempMatching,
-    ...silos.tempFree,
+    ...visibleSilos.matching,
+    ...visibleSilos.unassigned,
+    ...visibleSilos.tempMatching,
+    ...visibleSilos.tempFree,
   ].find(
     (s) => String(s.siloNo) === newSiloNo
   );
 
-  // Silo choices follow the chosen material.
+  // Silo choices follow the chosen material (and hide free silos when an order is selected).
   useEffect(() => {
     if (!newMaterialCode) {
       setSilos(NO_SILOS);
@@ -255,7 +260,7 @@ export default function TruckEntry() {
     }
     const ctrl = new AbortController();
     setSilosState("loading");
-    fetchSilosForMaterial(newMaterialCode, ctrl.signal)
+    fetchSilosForMaterial(newMaterialCode, ctrl.signal, isOrderSelected)
       .then((r) => {
         setSilos(r);
         setSilosState("idle");
@@ -266,7 +271,16 @@ export default function TruckEntry() {
         setSilosState("error");
       });
     return () => ctrl.abort();
-  }, [newMaterialCode, silosReload]);
+  }, [newMaterialCode, isOrderSelected, silosReload]);
+
+  // Drop a previously chosen free silo if the trip now has an order selected.
+  useEffect(() => {
+    if (!isOrderSelected || !newSiloNo || silosState !== "idle") return;
+    const stillValid = [...visibleSilos.matching, ...visibleSilos.tempMatching].some(
+      (s) => String(s.siloNo) === newSiloNo
+    );
+    if (!stillValid) setNewSiloNo("");
+  }, [isOrderSelected, newSiloNo, silosState, visibleSilos]);
 
   /** New entry ready: truck + material chosen — live Scale 1 before capture */
   const readyForNewEntry = Boolean(newTruckId && newMaterialCode) && !isExitPhase;
@@ -594,7 +608,14 @@ export default function TruckEntry() {
           return;
         }
         if (!newSiloNo) {
-          setErrorMsg("Select a silo.");
+          setErrorMsg(
+            isOrderSelected ? "Select a silo holding this order's material." : "Select a silo."
+          );
+          setLoading(false);
+          return;
+        }
+        if (isOrderSelected && !selectedSilo) {
+          setErrorMsg("Select a silo holding this order's material.");
           setLoading(false);
           return;
         }
@@ -881,7 +902,15 @@ export default function TruckEntry() {
                 disabled={isExitPhase || !newMaterialCode}
               >
                 <SelectTrigger className="wb-input h-12 wb-text">
-                  <SelectValue placeholder={newMaterialCode ? "Select silo" : "Select material first"} />
+                  <SelectValue
+                    placeholder={
+                      !newMaterialCode
+                        ? "Select material first"
+                        : isOrderSelected
+                          ? "Select silo with this material"
+                          : "Select silo"
+                    }
+                  />
                 </SelectTrigger>
                 <SelectContent className="wb-select-content wb-text max-h-60">
                   {silosState === "loading" && (
@@ -891,54 +920,58 @@ export default function TruckEntry() {
                     <div className="px-3 py-2 text-xs wb-text-muted">Could not load silos</div>
                   )}
                   {silosState === "idle" &&
-                    silos.matching.length === 0 &&
-                    silos.unassigned.length === 0 &&
-                    silos.tempMatching.length === 0 &&
-                    silos.tempFree.length === 0 && (
-                      <div className="px-3 py-2 text-xs wb-text-muted">No suitable silos</div>
+                    visibleSilos.matching.length === 0 &&
+                    visibleSilos.unassigned.length === 0 &&
+                    visibleSilos.tempMatching.length === 0 &&
+                    visibleSilos.tempFree.length === 0 && (
+                      <div className="px-3 py-2 text-xs wb-text-muted">
+                        {isOrderSelected
+                          ? "No silos currently hold this order's material"
+                          : "No suitable silos"}
+                      </div>
                     )}
-                  {silos.matching.length > 0 && (
+                  {visibleSilos.matching.length > 0 && (
                     <SelectGroup>
                       <SelectLabel className="text-[10px] uppercase tracking-wider wb-text-muted">
                         Silos holding this material
                       </SelectLabel>
-                      {silos.matching.map((s) => (
+                      {visibleSilos.matching.map((s) => (
                         <SelectItem key={s.siloNo} value={String(s.siloNo)}>
                           {siloLabel(s)}
                         </SelectItem>
                       ))}
                     </SelectGroup>
                   )}
-                  {silos.unassigned.length > 0 && (
+                  {visibleSilos.unassigned.length > 0 && (
                     <SelectGroup>
                       <SelectLabel className="text-[10px] uppercase tracking-wider wb-text-muted">
                         Unassigned silos
                       </SelectLabel>
-                      {silos.unassigned.map((s) => (
+                      {visibleSilos.unassigned.map((s) => (
                         <SelectItem key={s.siloNo} value={String(s.siloNo)}>
                           {siloLabel(s)}
                         </SelectItem>
                       ))}
                     </SelectGroup>
                   )}
-                  {silos.tempMatching.length > 0 && (
+                  {visibleSilos.tempMatching.length > 0 && (
                     <SelectGroup>
                       <SelectLabel className="text-[10px] uppercase tracking-wider wb-text-muted">
                         Temporary silos holding this material
                       </SelectLabel>
-                      {silos.tempMatching.map((s) => (
+                      {visibleSilos.tempMatching.map((s) => (
                         <SelectItem key={s.siloNo} value={String(s.siloNo)}>
                           {siloLabel(s)}
                         </SelectItem>
                       ))}
                     </SelectGroup>
                   )}
-                  {silos.tempFree.length > 0 && (
+                  {visibleSilos.tempFree.length > 0 && (
                     <SelectGroup>
                       <SelectLabel className="text-[10px] uppercase tracking-wider wb-text-muted">
                         Free temporary silos (ground)
                       </SelectLabel>
-                      {silos.tempFree.map((s) => (
+                      {visibleSilos.tempFree.map((s) => (
                         <SelectItem key={s.siloNo} value={String(s.siloNo)}>
                           {`Silo ${s.siloNo} — free`}
                         </SelectItem>

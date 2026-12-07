@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from flask import Blueprint, jsonify, request
 
@@ -172,36 +173,53 @@ def scale_live(scale_id: int):
 
 @truck_entry_bp.route("/silos", methods=["GET"])
 def list_silos_for_material():
-    """Silos holding `material_code` (matching) and silos with no material (unassigned)."""
+    """Silos holding `material_code` (matching), and free silos unless `order_only` is set."""
     from services.silo_stock import classify_silos
 
     material_code = str(request.args.get("material_code") or "").strip()
     if not material_code:
         return jsonify({"error": "material_code is required"}), 400
+    order_only = str(request.args.get("order_only") or "").strip().lower() in ("1", "true", "yes")
     try:
         # Reuse the Storage page source (silo_status + live PLC quantity merge).
         from routes.plc_routes import silos_from_db_under_plc_prefix
         silos = silos_from_db_under_plc_prefix().get_json() or []
     except Exception as e:
         return jsonify({"error": "Failed to load silos", "detail": str(e)}), 502
-    out = classify_silos(silos, material_code)
+    out = classify_silos(silos, material_code, include_free=not order_only)
     # Temporary silos 1001-1200 (ground storage, database only).
     try:
         from services import temp_silos
         t = temp_silos.classify(temp_silos.list_all(), material_code)
-        out["tempMatching"], out["tempFree"] = t["matching"], t["free"]
+        out["tempMatching"] = t["matching"]
+        out["tempFree"] = [] if order_only else t["free"]
     except Exception:
         out["tempMatching"], out["tempFree"] = [], []
     return jsonify(out), 200
 
 
-def _silo_exists(silo_no: int) -> bool:
+def _silo_record(silo_no: int) -> Optional[dict]:
+    """Return silo record {siloNo, materialCode, materialName} for a plant or temp silo, or None."""
     from services import temp_silos
     if temp_silos.is_temp_silo(silo_no):
-        return temp_silos.get_one(silo_no) is not None
+        return temp_silos.get_one(silo_no)
     from routes.plc_routes import _app_rows
-    rows = _app_rows("SELECT 1 FROM public.silo_status WHERE silo_no = %(s)s", {"s": silo_no})
-    return bool(rows)
+    rows = _app_rows(
+        "SELECT silo_no, material_code, material_name FROM public.silo_status WHERE silo_no = %(s)s",
+        {"s": silo_no},
+    )
+    if not rows:
+        return None
+    r = rows[0]
+    return {
+        "siloNo": int(r[0]),
+        "materialCode": r[1] or "",
+        "materialName": r[2] or "",
+    }
+
+
+def _silo_exists(silo_no: int) -> bool:
+    return _silo_record(silo_no) is not None
 
 
 def _run_stock_update(order: TruckWeighOrder, retry: bool = False):
@@ -373,20 +391,32 @@ def create_order():
 
     silo_no = None
     raw_silo = data.get("silo_no")
-    if raw_silo is not None and raw_silo != "":
+    if wb_order is not None and (raw_silo is None or (isinstance(raw_silo, str) and not raw_silo.strip())):
+        return jsonify({"error": "Select a silo holding this order's material"}), 400
+    if raw_silo is not None and (not isinstance(raw_silo, str) or raw_silo.strip()):
         if isinstance(raw_silo, bool) or not isinstance(raw_silo, (int, str)) or (
             isinstance(raw_silo, str) and not raw_silo.strip().lstrip("-").isdigit()
         ):
             return jsonify({"error": "silo_no must be an integer"}), 400
         silo_no = int(raw_silo)
         try:
-            exists = _silo_exists(silo_no)
+            silo_rec = _silo_record(silo_no)
         except Exception as e:
             return jsonify({"error": "Could not verify silo", "detail": str(e)}), 500
-        if not exists:
+        if silo_rec is None:
             return jsonify({"error": f"Silo {silo_no} not found"}), 400
         from services import temp_silos
-        if temp_silos.is_temp_silo(silo_no):
+        from services.silo_stock import validate_silo_for_trip
+        is_temp = temp_silos.is_temp_silo(silo_no)
+        silo_err = validate_silo_for_trip(
+            silo_rec,
+            material_code,
+            require_matching=(wb_order is not None),
+            is_temp=is_temp,
+        )
+        if silo_err:
+            return jsonify({"error": silo_err}), 400
+        if is_temp:
             try:
                 conflict = _temp_silo_conflict(silo_no, material_code)
             except Exception as e:

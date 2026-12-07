@@ -1,7 +1,10 @@
 """Unit and route tests for the Fakieh weighbridge updates."""
 
+import sys
+import types
 import unittest
-from flask import Flask
+from unittest import mock
+from flask import Flask, jsonify
 from sqlalchemy import BigInteger
 from sqlalchemy.ext.compiler import compiles
 
@@ -153,6 +156,165 @@ class QuickTruckAndMemoRoutesTests(unittest.TestCase):
         self.assertIsNone(_apply_memo_details(o, {"po_number": "", "production_ref": None}))
         self.assertIsNone(o.po_number)
         self.assertIsNone(o.production_ref)
+
+
+class OrderSiloSelectionRouteTests(unittest.TestCase):
+    PLANT_SILOS = [
+        {"siloNo": 101, "materialCode": "100", "materialName": "Maize", "quantityKg": 25000.0, "lockActive": False},
+        {"siloNo": 102, "materialCode": "105", "materialName": "SOYA", "quantityKg": 18000.0, "lockActive": False},
+        {"siloNo": 301, "materialCode": "00", "materialName": "", "quantityKg": 0.0, "lockActive": False},
+        {"siloNo": 315, "materialCode": "999", "materialName": "Out Of Service", "quantityKg": 0.0, "lockActive": True},
+        {"siloNo": 601, "materialCode": "", "materialName": "", "quantityKg": 0.0, "lockActive": False},
+    ]
+    TEMP_SILOS = [
+        {"siloNo": 1001, "materialCode": "", "materialName": "", "quantityKg": 0.0},
+        {"siloNo": 1002, "materialCode": "100", "materialName": "Maize", "quantityKg": 12000.0},
+        {"siloNo": 1003, "materialCode": "105", "materialName": "SOYA", "quantityKg": 9000.0},
+    ]
+
+    def setUp(self):
+        self.app = _make_app()
+        self.client = self.app.test_client()
+        with self.app.app_context():
+            t = Truck(license="ORD-100", model="", year="", capacity="", company="", status="active", contact="")
+            db.session.add(t)
+            db.session.commit()
+            self.truck_id = t.id
+
+    def _route_env(self, wb_order=None):
+        plant_by_no = {s["siloNo"]: s for s in self.PLANT_SILOS}
+        temp_by_no = {s["siloNo"]: s for s in self.TEMP_SILOS}
+
+        fake_plc_routes = types.ModuleType("routes.plc_routes")
+        fake_plc_routes.silos_from_db_under_plc_prefix = lambda: jsonify(self.PLANT_SILOS)
+        fake_plc_routes._app_rows = lambda sql, params: (
+            [(plant_by_no[params["s"]]["siloNo"], plant_by_no[params["s"]]["materialCode"], plant_by_no[params["s"]]["materialName"])]
+            if params["s"] in plant_by_no
+            else []
+        )
+
+        from services import silo_stock
+        fake_temp = types.ModuleType("services.temp_silos")
+        fake_temp.is_temp_silo = lambda n: 1001 <= int(n) <= 1200
+        fake_temp.list_all = lambda: list(self.TEMP_SILOS)
+        fake_temp.get_one = lambda n: temp_by_no.get(int(n))
+        fake_temp.same_material = lambda a, b: silo_stock.normalise_code(a) == silo_stock.normalise_code(b)
+
+        def _temp_classify(rows, material_code):
+            m, f = [], []
+            for r in rows:
+                item = {**r, "lockActive": False, "temp": True}
+                if not r["materialCode"]:
+                    f.append(item)
+                elif fake_temp.same_material(r["materialCode"], material_code):
+                    m.append(item)
+            return {"matching": m, "free": f}
+
+        fake_temp.classify = _temp_classify
+
+        attached = []
+        fake_wo = types.ModuleType("services.weighbridge_orders")
+        fake_wo.get_by_no = lambda no: wb_order if wb_order and int(wb_order["order_no"]) == int(no) else None
+        fake_wo.attach = lambda order_no, trip_id: attached.append((order_no, trip_id))
+        return fake_plc_routes, fake_temp, fake_wo, attached
+
+    def test_get_silos_hides_free_when_order_only_and_keeps_them_without_order(self):
+        fake_plc_routes, fake_temp, _, _ = self._route_env()
+        import routes
+        import services
+        attr_patches = (
+            mock.patch.dict(sys.modules, {"routes.plc_routes": fake_plc_routes, "services.temp_silos": fake_temp}),
+            mock.patch.object(routes, "plc_routes", fake_plc_routes, create=True),
+            mock.patch.object(services, "temp_silos", fake_temp, create=True),
+        )
+        with attr_patches[0], attr_patches[1], attr_patches[2]:
+            r_free = self.client.get("/api/truck-entry/silos?material_code=100")
+            self.assertEqual(200, r_free.status_code)
+            d_free = r_free.get_json()
+            self.assertEqual([101], [s["siloNo"] for s in d_free["matching"]])
+            self.assertEqual([301], [s["siloNo"] for s in d_free["unassigned"]])
+            self.assertEqual([1002], [s["siloNo"] for s in d_free["tempMatching"]])
+            self.assertEqual([1001], [s["siloNo"] for s in d_free["tempFree"]])
+
+            r_order = self.client.get("/api/truck-entry/silos?material_code=100&order_only=1")
+            self.assertEqual(200, r_order.status_code)
+            d_order = r_order.get_json()
+            self.assertEqual([101], [s["siloNo"] for s in d_order["matching"]])
+            self.assertEqual([], d_order["unassigned"])
+            self.assertEqual([1002], [s["siloNo"] for s in d_order["tempMatching"]])
+            self.assertEqual([], d_order["tempFree"])
+
+    def test_create_order_enforces_matching_silo_with_order_and_allows_free_without_order(self):
+        wb = {
+            "order_no": 5001,
+            "status": "open",
+            "product_code": "100",
+            "product_name": "Maize",
+            "client_name": "Farm A",
+            "quantity_kg": 15000.0,
+        }
+        fake_plc_routes, fake_temp, fake_wo, attached = self._route_env(wb_order=wb)
+        import routes
+        import services
+        patches = {
+            "routes.plc_routes": fake_plc_routes,
+            "services.temp_silos": fake_temp,
+            "services.weighbridge_orders": fake_wo,
+        }
+        with (
+            mock.patch.dict(sys.modules, patches),
+            mock.patch.object(routes, "plc_routes", fake_plc_routes, create=True),
+            mock.patch.object(services, "temp_silos", fake_temp, create=True),
+            mock.patch.object(services, "weighbridge_orders", fake_wo, create=True),
+            mock.patch("routes.truck_entry_routes.is_valid_material_code", return_value=True),
+            mock.patch("routes.truck_entry_routes.resolve_material_name", return_value="Maize"),
+        ):
+            # 1a: Order selected rejects missing, free plant, free temp, wrong material
+            for payload in (
+                {"truck_id": self.truck_id, "material_code": "100", "order_no": 5001},
+                {"truck_id": self.truck_id, "material_code": "100", "order_no": 5001, "silo_no": 301},
+                {"truck_id": self.truck_id, "material_code": "100", "order_no": 5001, "silo_no": 1001},
+                {"truck_id": self.truck_id, "material_code": "100", "order_no": 5001, "silo_no": 102},
+                {"truck_id": self.truck_id, "material_code": "100", "order_no": 5001, "silo_no": 1003},
+                {"truck_id": self.truck_id, "material_code": "100", "order_no": 5001, "silo_no": 315},
+            ):
+                resp = self.client.post("/api/truck-entry/orders", json=payload)
+                self.assertEqual(400, resp.status_code, f"Expected 400 for {payload}, got {resp.get_json()}")
+
+            # 1a: Order selected accepts matching plant silo (101) or matching temp silo (1002)
+            for idx, ok_silo in enumerate((101, 1002)):
+                with self.app.app_context():
+                    tr = Truck(license=f"ORD-M{idx}", model="", year="", capacity="", company="", status="active", contact="")
+                    db.session.add(tr)
+                    db.session.commit()
+                    tid = tr.id
+                resp = self.client.post(
+                    "/api/truck-entry/orders",
+                    json={"truck_id": tid, "material_code": "100", "order_no": 5001, "silo_no": ok_silo},
+                )
+                self.assertEqual(201, resp.status_code, resp.get_json())
+                self.assertEqual(ok_silo, resp.get_json()["silo_no"])
+            self.assertEqual(2, len(attached))
+
+            # 1b: No order accepts free plant (301) and free temp (1001), rejects wrong material (102)
+            bad_no_ord = self.client.post(
+                "/api/truck-entry/orders",
+                json={"truck_id": self.truck_id, "material_code": "100", "silo_no": 102},
+            )
+            self.assertEqual(400, bad_no_ord.status_code)
+
+            for idx, free_silo in enumerate((301, 1001)):
+                with self.app.app_context():
+                    tr = Truck(license=f"FREE-{idx}", model="", year="", capacity="", company="", status="active", contact="")
+                    db.session.add(tr)
+                    db.session.commit()
+                    tid = tr.id
+                ok_no_ord = self.client.post(
+                    "/api/truck-entry/orders",
+                    json={"truck_id": tid, "material_code": "100", "silo_no": free_silo},
+                )
+                self.assertEqual(201, ok_no_ord.status_code, ok_no_ord.get_json())
+                self.assertEqual(free_silo, ok_no_ord.get_json()["silo_no"])
 
 
 if __name__ == "__main__":

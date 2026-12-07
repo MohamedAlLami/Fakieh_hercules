@@ -252,7 +252,7 @@ def _silo_int(v) -> int:
         return 10 ** 9
 
 
-def classify_silos(silos: list, material_code: str) -> dict:
+def classify_silos(silos: list, material_code: str, include_free: bool = True) -> dict:
     """Split silo rows (camelCase, as GET /api/plc/silos) into matching / unassigned."""
     want = normalise_code(material_code)
     matching, unassigned = [], []
@@ -271,6 +271,47 @@ def classify_silos(silos: list, material_code: str) -> dict:
             continue
         if want and norm == want and norm != "0":
             matching.append(item)
-        elif not name and raw_code in UNASSIGNED_CODES and _silo_int(s.get("siloNo")) <= UNASSIGNED_MAX_SILO_NO:
+        elif (
+            include_free
+            and not name
+            and raw_code in UNASSIGNED_CODES
+            and _silo_int(s.get("siloNo")) <= UNASSIGNED_MAX_SILO_NO
+        ):
             unassigned.append(item)
     return {"matching": matching, "unassigned": unassigned}
+
+
+def validate_silo_for_trip(
+    silo: dict,
+    material_code: str,
+    require_matching: bool,
+    is_temp: bool = False,
+) -> Optional[str]:
+    """Return an error reason when `silo` cannot take `material_code` for this trip, or None."""
+    silo_no = silo.get("siloNo")
+    raw_code = str(silo.get("materialCode") or "").strip()
+    name = str(silo.get("materialName") or "").strip()
+    norm_silo = normalise_code(raw_code)
+    norm_want = normalise_code(material_code)
+    label = f"Temporary silo {silo_no}" if is_temp else f"Silo {silo_no}"
+
+    if norm_silo == OUT_OF_SERVICE_CODE:
+        return f"{label} is out of service"
+
+    if norm_want and norm_silo == norm_want and norm_silo != "0":
+        return None
+
+    is_free = (
+        (not norm_silo or norm_silo == "0")
+        if is_temp
+        else (raw_code in UNASSIGNED_CODES and (not name or name.lower() == "empty"))
+    )
+    if is_free:
+        if require_matching:
+            return f"{label} is free — select a silo holding material {material_code}"
+        if is_temp or _silo_int(silo_no) <= UNASSIGNED_MAX_SILO_NO:
+            return None
+        return f"{label} is not available as a free silo"
+
+    held = f"{raw_code} {name}".strip() or "another material"
+    return f"{label} holds material {held}, not {material_code}"

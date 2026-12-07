@@ -197,3 +197,57 @@ class ClassifySilosTests(unittest.TestCase):
         self.assertEqual([s["siloNo"] for s in out["matching"]], [101])
         # 601 has no material name either, but pellet / micro bins are never offered to a truck
         self.assertEqual([s["siloNo"] for s in out["unassigned"]], [301, 313])
+
+    def test_include_free_false_hides_unassigned_silos(self):
+        from services.silo_stock import classify_silos
+        out = classify_silos(self.ROWS, "100", include_free=False)
+        self.assertEqual([s["siloNo"] for s in out["matching"]], [101])
+        self.assertEqual(out["unassigned"], [])
+
+
+class ValidateSiloForTripTests(unittest.TestCase):
+    def test_order_selected_requires_matching_material(self):
+        from services.silo_stock import validate_silo_for_trip
+
+        # Exact & leading-zero matching plant / temp silos are allowed
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 101, "materialCode": "100", "materialName": "Maize"}, "100", require_matching=True))
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 401, "materialCode": "12", "materialName": "Methionine"}, "012", require_matching=True))
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 1001, "materialCode": "100", "materialName": "Maize"}, "100", require_matching=True, is_temp=True))
+
+        # Free plant / empty / free temp silos are rejected when an order is selected (1a)
+        for silo, is_temp in (
+            ({"siloNo": 301, "materialCode": "00", "materialName": ""}, False),
+            ({"siloNo": 313, "materialCode": "", "materialName": ""}, False),
+            ({"siloNo": 314, "materialCode": "0", "materialName": "Empty"}, False),
+            ({"siloNo": 1002, "materialCode": "", "materialName": ""}, True),
+        ):
+            err = validate_silo_for_trip(silo, "100", require_matching=True, is_temp=is_temp)
+            self.assertIsNotNone(err)
+            self.assertIn("free", err.lower())
+
+        # Wrong material or out-of-service is rejected
+        wrong = validate_silo_for_trip({"siloNo": 102, "materialCode": "105", "materialName": "SOYA"}, "100", require_matching=True)
+        self.assertIsNotNone(wrong)
+        self.assertIn("105", wrong)
+        wrong_temp = validate_silo_for_trip({"siloNo": 1003, "materialCode": "105", "materialName": "SOYA"}, "100", require_matching=True, is_temp=True)
+        self.assertIsNotNone(wrong_temp)
+        oos = validate_silo_for_trip({"siloNo": 315, "materialCode": "999", "materialName": "Out Of Service"}, "100", require_matching=True)
+        self.assertIn("out of service", oos.lower())
+
+    def test_no_order_allows_free_raw_or_temp_silos_and_blocks_wrong_material(self):
+        from services.silo_stock import validate_silo_for_trip
+
+        # Matching and free raw (<=499) / temp silos are allowed (1b)
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 101, "materialCode": "100", "materialName": "Maize"}, "100", require_matching=False))
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 301, "materialCode": "00", "materialName": ""}, "100", require_matching=False))
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 314, "materialCode": "0", "materialName": "Empty"}, "100", require_matching=False))
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 1002, "materialCode": "", "materialName": ""}, "100", require_matching=False, is_temp=True))
+        self.assertIsNone(validate_silo_for_trip({"siloNo": 1001, "materialCode": "100", "materialName": "Maize"}, "100", require_matching=False, is_temp=True))
+
+        # Free non-raw silos (>=500), wrong material, and out-of-service are rejected
+        high_free = validate_silo_for_trip({"siloNo": 601, "materialCode": "", "materialName": ""}, "100", require_matching=False)
+        self.assertIsNotNone(high_free)
+        wrong = validate_silo_for_trip({"siloNo": 102, "materialCode": "105", "materialName": "SOYA"}, "100", require_matching=False)
+        self.assertIsNotNone(wrong)
+        oos = validate_silo_for_trip({"siloNo": 315, "materialCode": "999", "materialName": "Out Of Service"}, "100", require_matching=False)
+        self.assertIn("out of service", oos.lower())
