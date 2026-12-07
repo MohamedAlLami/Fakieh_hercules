@@ -81,6 +81,7 @@ def _verify_lines(profile: str, name: str) -> list[str]:
             "$g500 = @($all | Where-Object { $_.siloNo -ge 501 -and $_.siloNo -le 505 } | Sort-Object siloNo)",
             "$g600 = @($all | Where-Object { $_.siloNo -ge 601 -and $_.siloNo -le 605 } | Sort-Object siloNo)",
             "$g900 = @($all | Where-Object { $_.siloNo -ge 901 -and $_.siloNo -le 930 } | Sort-Object siloNo)",
+            "$g931 = @($all | Where-Object { $_.siloNo -ge 931 -and $_.siloNo -le 960 } | Sort-Object siloNo)",
             "Write-Host '--- 500s (501-505) ---'",
             "foreach ($s in $g500) { Write-Host (\"  Silo {0}: dbNo={1} code='{2}' name='{3}' qty={4} kg\" -f $s.siloNo, $s.dbNo, $s.materialCode, $s.materialName, $s.quantityKg) }",
             "Write-Host '--- 600s (601-605) ---'",
@@ -91,8 +92,13 @@ def _verify_lines(profile: str, name: str) -> list[str]:
             "$n900 = @($g900 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialName) }).Count",
             "Write-Host \"--- 900s (901-930): total=$($g900.Count), with_code=$($pop900.Count), with_name=$n900 ---\"",
             "foreach ($s in ($pop900 | Select-Object -First 8)) { Write-Host (\"  Silo {0}: dbNo={1} code='{2}' name='{3}' qty={4} kg\" -f $s.siloNo, $s.dbNo, $s.materialCode, $s.materialName, $s.quantityKg) }",
-            "if ($c500 -eq 0 -or $c600 -eq 0 -or $pop900.Count -eq 0) { Write-Host \"CHECK FAILED: missing populated codes (500s=$c500, 600s=$c600, 900s=$($pop900.Count)). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
-            "Write-Host \"Backend silo checks passed (500s=$c500, 600s=$c600, 900s=$($pop900.Count) populated, $n900 named).\" -ForegroundColor Green",
+            "$pop931 = @($g931 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialCode) })",
+            "$n931 = @($g931 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialName) }).Count",
+            "$q931 = @($g931 | Where-Object { $null -ne $_.quantityKg -and [double]$_.quantityKg -gt 0 }).Count",
+            "Write-Host \"--- 931-960 (micro bank 2): total=$($g931.Count), with_code=$($pop931.Count), with_name=$n931, qty_gt0=$q931 ---\"",
+            "foreach ($s in ($pop931 | Select-Object -First 8)) { Write-Host (\"  Silo {0}: dbNo={1} code='{2}' name='{3}' qty={4} kg\" -f $s.siloNo, $s.dbNo, $s.materialCode, $s.materialName, $s.quantityKg) }",
+            "if ($c500 -eq 0 -or $c600 -eq 0 -or $pop900.Count -eq 0 -or $pop931.Count -eq 0) { Write-Host \"CHECK FAILED: missing populated codes (500s=$c500, 600s=$c600, 901-930=$($pop900.Count), 931-960=$($pop931.Count)). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "Write-Host \"Backend silo checks passed (500s=$c500, 600s=$c600, 901-930=$($pop900.Count)/$n900, 931-960=$($pop931.Count)/$n931 qty>0=$q931).\" -ForegroundColor Green",
             f"Write-Host \"{name}: installed. To undo at any time, run: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Green",
             "}",
         ]
@@ -124,8 +130,10 @@ def main() -> int:
     entries = []
     for rel in files:
         new = (ROOT / rel).read_bytes().replace(b"\r\n", b"\n")
-        accepted = sorted({norm_hash(b) for b in (at_commit(c, rel) for c in bases) if b is not None})
-        entries.append((rel, norm_hash(new), accepted, base64.b64encode(gzip.compress(new, 9, mtime=0)).decode()))
+        base_blobs = [at_commit(c, rel) for c in bases]
+        accepted = sorted({norm_hash(b) for b in base_blobs if b is not None})
+        allow_new = any(b is None for b in base_blobs)
+        entries.append((rel, norm_hash(new), accepted, allow_new, base64.b64encode(gzip.compress(new, 9, mtime=0)).decode()))
 
     lines = [
         f"# {name}",
@@ -150,11 +158,12 @@ def main() -> int:
         "}",
         "$Files = @(",
     ]
-    for i, (rel, new_hash, accepted, b64) in enumerate(entries):
+    for i, (rel, new_hash, accepted, allow_new, b64) in enumerate(entries):
         sep = "," if i < len(entries) - 1 else ""
         base_expr = "@()" if not accepted else "@('" + "','".join(accepted) + "')"
+        allow_expr = "$true" if allow_new else "$false"
         lines += [
-            "  @{ Path = '" + rel.replace("/", "\\") + "'; New = '" + new_hash + "'; Base = " + base_expr + "; Data = @'",
+            "  @{ Path = '" + rel.replace("/", "\\") + "'; New = '" + new_hash + "'; Base = " + base_expr + "; AllowNew = " + allow_expr + "; Data = @'",
             chunks(b64),
             "'@ }" + sep,
         ]
@@ -164,7 +173,7 @@ def main() -> int:
         "$todo = @(); $bad = 0",
         "foreach ($f in $Files) {",
         "  $p = Join-Path $App $f.Path",
-        "  if (-not (Test-Path $p)) { if ($f.Base.Count -eq 0) { Write-Host \"  will create  $($f.Path)\"; $todo += $f } else { Write-Host \"  MISSING  $($f.Path)\" -ForegroundColor Red; $bad++ }; continue }",
+        "  if (-not (Test-Path $p)) { if ($f.AllowNew) { Write-Host \"  will create  $($f.Path)\"; $todo += $f } else { Write-Host \"  MISSING  $($f.Path)\" -ForegroundColor Red; $bad++ }; continue }",
         "  $h = Get-NormHash $p",
         "  if ($h -eq $f.New) { Write-Host \"  already new  $($f.Path)\" }",
         "  elseif ($f.Base -contains $h) { Write-Host \"  will update  $($f.Path)\"; $todo += $f }",
@@ -221,8 +230,13 @@ def main() -> int:
     # The blank line at the end runs the block when it is pasted into a console.
     out.write_text("\n".join(lines) + "\n\n", encoding="utf-8")
     print(f"wrote {out} ({out.stat().st_size} bytes) for {len(entries)} files")
-    for rel, new_hash, accepted, _ in entries:
-        desc = "NEW file" if not accepted else f"accepts {len(accepted)} base version(s)"
+    for rel, new_hash, accepted, allow_new, _ in entries:
+        if not accepted:
+            desc = "NEW file"
+        elif allow_new:
+            desc = f"NEW or updates {len(accepted)} base version(s)"
+        else:
+            desc = f"accepts {len(accepted)} base version(s)"
         print(f"  {rel}: {desc}")
     return 0
 

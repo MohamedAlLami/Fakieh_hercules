@@ -538,37 +538,43 @@ def render_silo_qty(b: bytearray, qty_map: Dict[int, Tuple[int, str]]) -> Dict[i
             pass
     return out
 
-_SILO_500_QTY_LOCK = threading.Lock()
-_SILO_500_QTY_CACHE: Dict[int, float] = {}
-_SILO_500_QTY_CACHE_AT = 0.0
-SILO_500_QTY_CACHE_SECONDS = 10.0
+_EXTRA_SILO_QTY_LOCK = threading.Lock()
+_EXTRA_SILO_QTY_CACHE: Dict[int, float] = {}
+_EXTRA_SILO_QTY_CACHE_AT = 0.0
+EXTRA_SILO_QTY_CACHE_SECONDS = 10.0
+SILO_500_QTY_CACHE_SECONDS = EXTRA_SILO_QTY_CACHE_SECONDS
 
 
-def fetch_500_silo_qty_from_plc(force: bool = False) -> Dict[int, float]:
-    """Read live 501-505 liquid tank quantities with a short 10s cache."""
-    global _SILO_500_QTY_CACHE, _SILO_500_QTY_CACHE_AT
+def fetch_extra_silo_qty_from_plc(force: bool = False) -> Dict[int, float]:
+    """Read live 501-505 and 931-960 quantities with a short 10s cache."""
+    global _EXTRA_SILO_QTY_CACHE, _EXTRA_SILO_QTY_CACHE_AT
     if DEMO_MODE or not _snap7_loaded:
         return {}
     now = time.time()
-    with _SILO_500_QTY_LOCK:
+    with _EXTRA_SILO_QTY_LOCK:
         if (
             not force
-            and _SILO_500_QTY_CACHE
-            and now - _SILO_500_QTY_CACHE_AT < SILO_500_QTY_CACHE_SECONDS
+            and _EXTRA_SILO_QTY_CACHE
+            and now - _EXTRA_SILO_QTY_CACHE_AT < EXTRA_SILO_QTY_CACHE_SECONDS
         ):
-            return dict(_SILO_500_QTY_CACHE)
+            return dict(_EXTRA_SILO_QTY_CACHE)
     try:
-        from services.silo_materials_plc import read_500_silo_quantities
+        from services.silo_materials_plc import read_extra_silo_quantities
 
-        qty = read_500_silo_quantities(_plc_read_raw)
+        qty = read_extra_silo_quantities(_plc_read_raw)
     except Exception as e:
-        print(f"[SILO-500-QTY] read failed: {e}")
+        print(f"[SILO-EXTRA-QTY] read failed: {e}")
         return {}
     if qty:
-        with _SILO_500_QTY_LOCK:
-            _SILO_500_QTY_CACHE = dict(qty)
-            _SILO_500_QTY_CACHE_AT = time.time()
+        with _EXTRA_SILO_QTY_LOCK:
+            _EXTRA_SILO_QTY_CACHE = dict(qty)
+            _EXTRA_SILO_QTY_CACHE_AT = time.time()
     return qty
+
+
+def fetch_500_silo_qty_from_plc(force: bool = False) -> Dict[int, float]:
+    """Read live 501-505 liquid tank quantities (filtered view of fetch_extra_silo_qty_from_plc)."""
+    return {k: v for k, v in fetch_extra_silo_qty_from_plc(force=force).items() if 501 <= k <= 505}
 
 
 def fetch_silo_qty_from_plc() -> Dict[int, float]:
@@ -588,9 +594,9 @@ def fetch_silo_qty_from_plc() -> Dict[int, float]:
         except Exception as e:
             print(f"[SILO-BLOCKS] read failed, using DB5 only: {e}")
         try:
-            qty.update(fetch_500_silo_qty_from_plc())
+            qty.update(fetch_extra_silo_qty_from_plc())
         except Exception as e:
-            print(f"[SILO-500-QTY] merge failed: {e}")
+            print(f"[SILO-EXTRA-QTY] merge failed: {e}")
     return qty
 
 

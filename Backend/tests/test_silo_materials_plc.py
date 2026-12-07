@@ -191,6 +191,100 @@ class Silo600And900Tests(unittest.TestCase):
         self.assertEqual(smp.parse_900_table(bytes(bad)), {})
 
 
+DB931_960_LIVE_CODES = {
+    931: ("73", "8"),
+    932: ("0", ""),
+    933: ("130", "130"),
+    934: ("0", "74"),
+    935: ("0", ""),
+    936: ("73", "73"),
+    937: ("21", "21"),
+    938: ("0", ""),
+    939: ("140", "140"),
+    940: ("0", "69"),
+    941: ("74", "74"),
+    942: ("17", "17"),
+    943: ("30", "30"),
+    944: ("72", "72"),
+    945: ("0", "72"),
+    946: ("999", "00"),
+    947: ("1301", ""),
+    948: ("142", "142"),
+    949: ("26", "26"),
+    950: ("0", "111"),
+    951: ("0", "142"),
+    952: ("0", "21"),
+    953: ("31", "31"),
+    954: ("111", "111"),
+    955: ("8", "8"),
+    956: ("69", "69"),
+    957: ("159", "159"),
+    958: ("124", "124"),
+    959: ("144", "144"),
+    960: ("60", "60"),
+}
+
+
+class Silo931To960Tests(unittest.TestCase):
+    def test_931_960_mapping_tables_cover_exact_bank(self):
+        self.assertEqual([s for s, _ in smp.SILO_931_960_MAT_DBS], list(range(931, 961)))
+        self.assertEqual(len({db for _, db in smp.SILO_931_960_MAT_DBS}), 30)
+        self.assertEqual([s for s, _ in smp.SILO_931_960_QTY_DBS], list(range(931, 961)))
+        self.assertEqual(len({db for _, db in smp.SILO_931_960_QTY_DBS}), 30)
+
+        mat_map = dict(smp.SILO_931_960_MAT_DBS)
+        qty_map = dict(smp.SILO_931_960_QTY_DBS)
+        expected = {
+            931: (9700, 7972),
+            932: (9654, 9391),
+            933: (9675, 9392),
+            936: (9668, 9395),
+            947: (9739, 9406),
+            949: (9656, 9408),
+            958: (9774, 9486),
+            959: (9773, 9609),
+            960: (9664, 9610),
+        }
+        for silo_no, (exp_mat, exp_qty) in expected.items():
+            self.assertEqual((mat_map[silo_no], qty_map[silo_no]), (exp_mat, exp_qty))
+
+    def test_parses_931_960_qty_blocks_with_901_to_960_headers(self):
+        # Site quirk: DB7972/DB9391..DB9610 carry INT@16 headers in 901..930 from copy-paste.
+        self.assertEqual(smp.parse_931_960_qty_block(_make_80_block(901, 0.0, upper=300.0, lower=-500.0)), 0.0)
+        self.assertEqual(smp.parse_931_960_qty_block(_make_80_block(930, 8.25, upper=500.0, lower=-500.0)), 8.25)
+        self.assertEqual(smp.parse_931_960_qty_block(_make_80_block(960, 16.0, upper=300.0, lower=-500.0)), 16.0)
+        # Reject unrelated headers or corrupt limits/values.
+        self.assertIsNone(smp.parse_931_960_qty_block(_make_80_block(101, 5.0)))
+        self.assertIsNone(smp.parse_931_960_qty_block(_make_80_block(605, 5.0)))
+        self.assertIsNone(smp.parse_931_960_qty_block(_make_80_block(961, 5.0)))
+        self.assertIsNone(smp.parse_931_960_qty_block(_make_80_block(901, 5.0, upper=0.0)))
+        self.assertIsNone(smp.parse_931_960_qty_block(_make_80_block(901, 5.0, lower=1.0)))
+        self.assertIsNone(smp.parse_931_960_qty_block(_make_80_block(901, float("nan"))))
+        self.assertIsNone(smp.parse_931_960_qty_block(bytes(40)))
+
+    def test_reads_931_960_and_extra_quantities_surviving_single_db_errors(self):
+        blocks = {
+            9616: _make_80_block(605, 12500.5),
+            7972: _make_80_block(901, 0.0, upper=300.0, lower=-500.0),
+            9392: _make_80_block(903, 1.0, upper=300.0, lower=-500.0),
+            # 9395 raises transient PLC error
+            9414: _make_80_block(918, 46.0, upper=300.0, lower=-500.0),
+            9610: _make_80_block(913, 16.0, upper=300.0, lower=-500.0),
+        }
+
+        def read_raw(db, start, size):
+            if db == 9395:
+                raise sb.PlcUnavailable("link hiccup")
+            return blocks.get(db)[start : start + size] if db in blocks else None
+
+        q931 = smp.read_931_960_silo_quantities(read_raw)
+        self.assertEqual(q931, {931: 0.0, 933: 1.0, 955: 46.0, 960: 16.0})
+        self.assertEqual(
+            smp.read_extra_silo_quantities(read_raw),
+            {501: 12500.5, 931: 0.0, 933: 1.0, 955: 46.0, 960: 16.0},
+        )
+
+
 class MaterialResolutionAndCollectTests(unittest.TestCase):
     def test_name_resolution_rules(self):
         self.assertEqual(smp.resolve_material_name_for_code("210"), "Soya Oil")
@@ -241,6 +335,50 @@ class MaterialResolutionAndCollectTests(unittest.TestCase):
         self.assertFalse(rows[601]["lock_active"])
         self.assertEqual(rows[903]["material_name"], "Optiphos Plus 10")
         self.assertEqual(rows[903]["quantity_kg"], 112.0)
+
+    def test_full_read_includes_all_70_extra_silos_and_931_960_rows(self):
+        blocks = {
+            8859: _make_500_mat_block("210", tail1="1301"),
+            8857: _make_500_mat_block("210", tail1="210"),
+            8854: _make_500_mat_block("33", tail1="210"),
+            2510: _make_600_block(active=601),
+            8500: _make_900_table(DB8500_ENTRIES),
+            8498: _make_900_table(DB8498_ENTRIES),
+            8502: _make_900_table(DB8502_ENTRIES),
+        }
+        for silo_no, db_no in smp.SILO_931_960_MAT_DBS:
+            out_code, tail_code = DB931_960_LIVE_CODES[silo_no]
+            if out_code in ("0", "1301") and not tail_code:
+                # Match sparse DB9654 / DB9739 site layout: only byte 92 populated, @112..@168 empty.
+                buf = bytearray(smp.SILO_500_MAT_LEN)
+                for off in smp.SILO_500_MAT_STR_OFFSETS:
+                    _pack_s7_str(buf, off, 16, out_code if off == 92 else "")
+                blocks[db_no] = bytes(buf)
+            else:
+                blocks[db_no] = _make_500_mat_block(out_code, tail1=tail_code)
+
+        live_names = {"102030001": "BR-ST", "102030002": "BR-GR", "102030003": "BR-FN"}
+        from services import material_master as mm
+
+        with mock.patch.object(mm, "name_of", side_effect=lambda c: live_names.get(c)):
+            mats = smp.read_extra_silo_materials(lambda db, s, n: blocks.get(db)[s : s + n] if db in blocks else None)
+
+        self.assertEqual(len(mats), 70)  # 5 (500s) + 5 (600s) + 30 (901-930) + 30 (931-960)
+        self.assertEqual(mats[931], {"material_code": "73", "material_name": "L Isoleucine"})
+        self.assertEqual(mats[932], {"material_code": "0", "material_name": "Empty"})
+        self.assertEqual(mats[947], {"material_code": "1301", "material_name": ""})
+        self.assertEqual(mats[955], {"material_code": "8", "material_name": "SENITHETIC LYSIN"})
+        self.assertEqual(mats[960], {"material_code": "60", "material_name": "L Threonine"})
+
+        qty = {931: 0.0, 933: 1.0, 955: 46.0, 960: 16.0}
+        rows = {r["silo_no"]: r for r in smp.build_extra_silo_rows(mats, qty)}
+        self.assertEqual(rows[931]["db_no"], 0)
+        self.assertEqual(rows[931]["material_code"], "73")
+        self.assertEqual(rows[931]["quantity_kg"], 0.0)
+        self.assertEqual(rows[955]["db_no"], 0)
+        self.assertEqual(rows[955]["material_name"], "SENITHETIC LYSIN")
+        self.assertEqual(rows[955]["quantity_kg"], 46.0)
+        self.assertEqual(rows[960]["quantity_kg"], 16.0)
 
     def test_collect_all_silos_includes_500_600_900_with_db_no_zero(self):
         fake_plc_routes = types.ModuleType("routes.plc_routes")

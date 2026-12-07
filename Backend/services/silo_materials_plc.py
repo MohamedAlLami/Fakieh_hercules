@@ -12,6 +12,10 @@ DB1, DB2 and DB3 cover material codes only for the 100/200/300/400/800 silo grou
     line's 606-byte block (DB2510, DB2515, DB3504; identical STRING[16] table at bytes 2..91).
   - The 900-series micro-ingredient bins (901-930) keep their material codes in three 90-byte
     slot lookup tables: DB8500 (BIN901-BIN910), DB8498 (BIN911-BIN922), and DB8502 (BIN923-BIN930).
+  - The second bank of micro-ingredient bins (931-960) keep their material codes in 30 dedicated
+    186-byte routing blocks (DB9654..DB9784, mapped in FC3243; same layout as the 500-series
+    routing blocks), and their quantities in 30 80-byte silo blocks (DB7972, DB9391..DB9416,
+    DB9486, DB9609, DB9610) whose INT@16 headers still carry 901-930 from PLC copy-paste.
 
 Nothing here imports snap7 or a database driver at module import time so all parsing and resolution
 can be unit-tested deterministically offline.
@@ -63,6 +67,25 @@ SILO_900_TABLES: Tuple[Tuple[int, int], ...] = (
     (8502, 8),
 )
 
+# Micro-ingredient second bank (931-960): CFC-numbered 186-byte routing blocks from FC3243.
+SILO_931_960_MAT_DBS: Tuple[Tuple[int, int], ...] = (
+    (931, 9700), (932, 9654), (933, 9675), (934, 9689), (935, 9686),
+    (936, 9668), (937, 9676), (938, 9703), (939, 9721), (940, 9688),
+    (941, 9693), (942, 9720), (943, 9718), (944, 9667), (945, 9756),
+    (946, 9735), (947, 9739), (948, 9722), (949, 9656), (950, 9706),
+    (951, 9727), (952, 9750), (953, 9762), (954, 9784), (955, 9781),
+    (956, 9771), (957, 9768), (958, 9774), (959, 9773), (960, 9664),
+)
+SILO_931_960_QTY_DBS: Tuple[Tuple[int, int], ...] = (
+    (931, 7972), (932, 9391), (933, 9392), (934, 9393), (935, 9394),
+    (936, 9395), (937, 9396), (938, 9397), (939, 9398), (940, 9399),
+    (941, 9400), (942, 9401), (943, 9402), (944, 9403), (945, 9404),
+    (946, 9405), (947, 9406), (948, 9407), (949, 9408), (950, 9409),
+    (951, 9410), (952, 9411), (953, 9412), (954, 9413), (955, 9414),
+    (956, 9415), (957, 9416), (958, 9486), (959, 9609), (960, 9610),
+)
+SILO_931_960_ALLOWED_HEADER_NOS = frozenset(range(901, 961))
+
 _BIN900_RE = re.compile(r"BIN(9\d\d)")
 _EMPTY_CODES = frozenset({"", "00", "000"})
 
@@ -94,25 +117,56 @@ def parse_500_material_block(data: Optional[bytes]) -> Optional[str]:
     return _s7_string(data, SILO_500_MAT_OUT_OFF, 16)
 
 
-def parse_500_qty_block(data: Optional[bytes]) -> Optional[float]:
-    """Decode REAL@74 quantity from one 500-series 80-byte silo block (header may read 605 or 501..505)."""
+def _parse_qty_block(data: Optional[bytes], allowed_headers: frozenset[int]) -> Optional[float]:
+    """Decode REAL@74 quantity from one 80-byte silo block if its INT@16 header is in allowed_headers."""
     blk = silo_blocks.parse_block(data)
-    if blk is None or blk["silo_no"] not in SILO_500_ALLOWED_HEADER_NOS:
+    if blk is None or blk["silo_no"] not in allowed_headers:
         return None
     return round(float(blk["quantity_kg"]), 3)
 
 
-def read_500_silo_quantities(read_raw: ReadRaw) -> Dict[int, float]:
-    """Read live 501-505 liquid tank quantities from their dedicated PLC DBs."""
+def _read_qty_map(
+    read_raw: ReadRaw,
+    db_pairs: Tuple[Tuple[int, int], ...],
+    allowed_headers: frozenset[int],
+) -> Dict[int, float]:
+    """Read live quantities for a sequence of (silo_no, db_no) pairs, skipping failed DBs."""
     out: Dict[int, float] = {}
-    for silo_no, db_no in SILO_500_QTY_DBS:
+    for silo_no, db_no in db_pairs:
         try:
             raw = read_raw(db_no, 0, silo_blocks.BLOCK_LEN)
         except Exception:
             continue
-        qty = parse_500_qty_block(raw)
+        qty = _parse_qty_block(raw, allowed_headers)
         if qty is not None:
             out[silo_no] = qty
+    return out
+
+
+def parse_500_qty_block(data: Optional[bytes]) -> Optional[float]:
+    """Decode REAL@74 quantity from one 500-series 80-byte silo block (header may read 605 or 501..505)."""
+    return _parse_qty_block(data, SILO_500_ALLOWED_HEADER_NOS)
+
+
+def read_500_silo_quantities(read_raw: ReadRaw) -> Dict[int, float]:
+    """Read live 501-505 liquid tank quantities from their dedicated PLC DBs."""
+    return _read_qty_map(read_raw, SILO_500_QTY_DBS, SILO_500_ALLOWED_HEADER_NOS)
+
+
+def parse_931_960_qty_block(data: Optional[bytes]) -> Optional[float]:
+    """Decode REAL@74 quantity from one 931-960 80-byte silo block (header may read 901..960)."""
+    return _parse_qty_block(data, SILO_931_960_ALLOWED_HEADER_NOS)
+
+
+def read_931_960_silo_quantities(read_raw: ReadRaw) -> Dict[int, float]:
+    """Read live 931-960 micro-ingredient bin quantities from their dedicated PLC DBs."""
+    return _read_qty_map(read_raw, SILO_931_960_QTY_DBS, SILO_931_960_ALLOWED_HEADER_NOS)
+
+
+def read_extra_silo_quantities(read_raw: ReadRaw) -> Dict[int, float]:
+    """Read live quantities for both 501-505 and 931-960 extra silo groups."""
+    out = read_500_silo_quantities(read_raw)
+    out.update(read_931_960_silo_quantities(read_raw))
     return out
 
 
@@ -176,19 +230,24 @@ def resolve_material_name_for_code(code: str, resolver: Optional[NameResolver] =
     return str(name or "").strip()
 
 
+def _read_routing_code(read_raw: ReadRaw, db_no: int) -> Optional[str]:
+    """Read and decode one 186-byte routing block, returning None on read failure or bad layout."""
+    try:
+        raw = read_raw(db_no, 0, SILO_500_MAT_LEN)
+    except Exception:
+        return None
+    return parse_500_material_block(raw)
+
+
 def read_extra_silo_materials(
     read_raw: ReadRaw,
     name_resolver: Optional[NameResolver] = None,
 ) -> Dict[int, Dict[str, str]]:
-    """Read live 501-505, 601-605 and 901-930 material codes and resolve their material names."""
+    """Read live 501-505, 601-605 and 901-960 material codes and resolve their material names."""
     codes: Dict[int, str] = {}
 
     for db_no, silos in SILO_500_MAT_DBS:
-        try:
-            raw = read_raw(db_no, 0, SILO_500_MAT_LEN)
-        except Exception:
-            continue
-        code = parse_500_material_block(raw)
+        code = _read_routing_code(read_raw, db_no)
         if code is not None:
             for silo_no in silos:
                 codes[silo_no] = code
@@ -209,6 +268,11 @@ def read_extra_silo_materials(
         except Exception:
             continue
         codes.update(parse_900_table(raw, max_slots=slot_count))
+
+    for silo_no, db_no in SILO_931_960_MAT_DBS:
+        code = _read_routing_code(read_raw, db_no)
+        if code is not None:
+            codes[silo_no] = code
 
     return {
         silo_no: {
