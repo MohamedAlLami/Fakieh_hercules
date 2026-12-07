@@ -44,19 +44,32 @@ class SiloSyncTask:
     def _sync_once(self):
         if self.flask_app is not None:
             with self.flask_app.app_context():
-                from routes.plc_routes import persist_silos_from_plc
+                from routes.plc_routes import (
+                    fetch_silo_qty_from_plc,
+                    persist_silos_from_plc,
+                    persist_extra_silos_from_plc,
+                )
 
+                qty_by_silo = fetch_silo_qty_from_plc()
                 total_upserts = 0
                 errors = []
                 for db_no in (1, 2, 3):
                     try:
-                        res = persist_silos_from_plc(db_no=db_no)
+                        res = persist_silos_from_plc(db_no=db_no, qty_by_silo=qty_by_silo)
                         if res.get("error"):
                             errors.append(f"db{db_no}: {res.get('error')}")
                         else:
                             total_upserts += int(res.get("upserts", 0) or 0)
                     except Exception as e:
                         errors.append(f"db{db_no}: {e}")
+                try:
+                    res = persist_extra_silos_from_plc(qty_by_silo=qty_by_silo)
+                    if res.get("error"):
+                        errors.append(f"extra_silos: {res.get('error')}")
+                    else:
+                        total_upserts += int(res.get("upserts", 0) or 0)
+                except Exception as e:
+                    errors.append(f"extra_silos: {e}")
                 if total_upserts > 0:
                     from datetime import datetime
 

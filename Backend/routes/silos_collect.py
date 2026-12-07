@@ -1,6 +1,13 @@
 # routes/silos_collect.py
 from typing import List, Dict, Any
-from routes.plc_routes import load_map_from_pg, read_db_bytes, render_silos, fetch_silo_qty_from_plc
+from routes.plc_routes import (
+    load_map_from_pg,
+    read_db_bytes,
+    render_silos,
+    fetch_silo_qty_from_plc,
+    fetch_extra_silo_materials_from_plc,
+)
+from services.silo_materials_plc import build_extra_silo_rows
 
 def collect_all_silos(db_list=(1, 2, 3)) -> List[Dict[str, Any]]:
     """Read silos from all mapped DBs and return normalized rows for sink."""
@@ -28,6 +35,12 @@ def collect_all_silos(db_list=(1, 2, 3)) -> List[Dict[str, Any]]:
                 "lock_active": bool(r.get("lock_active", False)),
                 "quantity_kg": qty_by_silo.get(s_no),
             })
+    try:
+        extra = fetch_extra_silo_materials_from_plc()
+        if extra:
+            out.extend(build_extra_silo_rows(extra, qty_by_silo))
+    except Exception as e:
+        print(f"[SILO-MATERIALS] collect skipped: {e}")
     if qty_by_silo:
         from routes.silos_sink import persist_silo_qty_batch
         persist_silo_qty_batch(qty_by_silo)

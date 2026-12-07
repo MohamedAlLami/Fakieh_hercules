@@ -538,6 +538,39 @@ def render_silo_qty(b: bytearray, qty_map: Dict[int, Tuple[int, str]]) -> Dict[i
             pass
     return out
 
+_SILO_500_QTY_LOCK = threading.Lock()
+_SILO_500_QTY_CACHE: Dict[int, float] = {}
+_SILO_500_QTY_CACHE_AT = 0.0
+SILO_500_QTY_CACHE_SECONDS = 10.0
+
+
+def fetch_500_silo_qty_from_plc(force: bool = False) -> Dict[int, float]:
+    """Read live 501-505 liquid tank quantities with a short 10s cache."""
+    global _SILO_500_QTY_CACHE, _SILO_500_QTY_CACHE_AT
+    if DEMO_MODE or not _snap7_loaded:
+        return {}
+    now = time.time()
+    with _SILO_500_QTY_LOCK:
+        if (
+            not force
+            and _SILO_500_QTY_CACHE
+            and now - _SILO_500_QTY_CACHE_AT < SILO_500_QTY_CACHE_SECONDS
+        ):
+            return dict(_SILO_500_QTY_CACHE)
+    try:
+        from services.silo_materials_plc import read_500_silo_quantities
+
+        qty = read_500_silo_quantities(_plc_read_raw)
+    except Exception as e:
+        print(f"[SILO-500-QTY] read failed: {e}")
+        return {}
+    if qty:
+        with _SILO_500_QTY_LOCK:
+            _SILO_500_QTY_CACHE = dict(qty)
+            _SILO_500_QTY_CACHE_AT = time.time()
+    return qty
+
+
 def fetch_silo_qty_from_plc() -> Dict[int, float]:
     from routes.silo_qty_map import load_qty_map
     m = load_qty_map(5)
@@ -554,7 +587,24 @@ def fetch_silo_qty_from_plc() -> Dict[int, float]:
                 qty.update(svc.quantities())
         except Exception as e:
             print(f"[SILO-BLOCKS] read failed, using DB5 only: {e}")
+        try:
+            qty.update(fetch_500_silo_qty_from_plc())
+        except Exception as e:
+            print(f"[SILO-500-QTY] merge failed: {e}")
     return qty
+
+
+def fetch_extra_silo_materials_from_plc() -> Dict[int, Dict[str, str]]:
+    """Read live material codes and names for the 500, 600 and 900 silo groups."""
+    if DEMO_MODE or not _snap7_loaded:
+        return {}
+    try:
+        from services.silo_materials_plc import read_extra_silo_materials
+
+        return read_extra_silo_materials(_plc_read_raw)
+    except Exception as e:
+        print(f"[SILO-MATERIALS] read failed: {e}")
+        return {}
 
 
 _PLC_LINK_ERROR_WORDS = ("tcp", "connect", "socket", "timeout", "timed out", "winerror", "errno",
@@ -2523,6 +2573,25 @@ def persist_silos_from_plc(db_no: int = 3, qty_by_silo: Optional[Dict[int, float
 
     return {"read": len(rows), "upserts": upserts}
 
+
+def persist_extra_silos_from_plc(qty_by_silo: Optional[Dict[int, float]] = None) -> Dict[str, Any]:
+    """Read live 500/600/900 material codes from PLC and upsert into public.silo_status."""
+    from services.silo_materials_plc import build_extra_silo_rows
+    from routes.silos_sink import persist_silos
+
+    mats = fetch_extra_silo_materials_from_plc()
+    if not mats:
+        return {
+            "read": 0,
+            "upserts": 0,
+            "error": None if DEMO_MODE else "PLC unreachable or 500/600/900 material blocks absent",
+        }
+    if qty_by_silo is None:
+        qty_by_silo = fetch_silo_qty_from_plc()
+    rows = build_extra_silo_rows(mats, qty_by_silo)
+    persist_silos(rows)
+    return {"read": len(rows), "upserts": len(rows)}
+
 # ─────────────── Admin endpoints for persisting silos ───────────────
 @plc_bp.route("/silos/sync", methods=["POST"])
 def silos_sync_once():
@@ -2552,6 +2621,15 @@ def silos_sync_once():
                 total_upserts += res.get("upserts", 0)
         except Exception as e:
             results[f"db{db_no}"] = {"error": str(e)}
+
+    try:
+        res = persist_extra_silos_from_plc(qty_by_silo=qty_by_silo)
+        results["extra_silos"] = res
+        if not res.get("error"):
+            total_read += res.get("read", 0)
+            total_upserts += res.get("upserts", 0)
+    except Exception as e:
+        results["extra_silos"] = {"error": str(e)}
     
     # Check if any sync was successful
     has_errors = any(res.get("error") for res in results.values())

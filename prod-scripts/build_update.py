@@ -1,11 +1,11 @@
 """Build a paste-proof PowerShell update script for Fakieh production.
 
-    python prod-scripts/build_update.py [--profile orders|weighbridge] <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
+    python prod-scripts/build_update.py [--profile orders|weighbridge|silos] <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
 
 Each <file> (path from the repo root) is shipped as it is in the working tree. The script only writes
-when every file on the server equals that file at one of the base commits (line endings ignored), or
-already equals the new version (a second run changes nothing). Anything else: it stops, changes nothing,
-and prints the server's hashes.
+when every file on the server equals that file at one of the base commits (line endings ignored),
+did not exist at any base commit (new file: Base = @()), or already equals the new version (a second
+run changes nothing). Anything else: it stops, changes nothing, and prints the server's hashes.
 
 The server's state is backed up first and a rollback script is written next to the backup.
 """
@@ -35,6 +35,12 @@ def chunks(text: str, width: int = 120):
     return "\n".join(text[i:i + width] for i in range(0, len(text), width))
 
 
+def _services_for_profile(profile: str) -> str:
+    if profile == "silos":
+        return "@('Fakieh_backend')"
+    return "'Fakieh_backend','Fakieh_frontend'"
+
+
 def _verify_lines(profile: str, name: str) -> list[str]:
     base = [
         "# 5. Ask the running backend.",
@@ -61,6 +67,35 @@ def _verify_lines(profile: str, name: str) -> list[str]:
             f"Write-Host \"{name}: installed. To undo at any time, run: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Green",
             "}",
         ]
+    if profile == "silos":
+        return base + [
+            "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
+            "  Start-Sleep -Seconds 2",
+            "  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri \"$Api/plc/silos\"; $ok = ($r.StatusCode -eq 200) } catch {}",
+            "}",
+            "if (-not $ok) { Write-Host \"CHECK FAILED: the backend does not answer at $Api. To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "try { $sync = Invoke-RestMethod -Method Post -TimeoutSec 45 -Uri \"$Api/plc/silos/sync\" } catch { Write-Host \"CHECK FAILED: /api/plc/silos/sync failed: $_. To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "if (-not $sync.has_success) { Write-Host \"CHECK FAILED: /api/plc/silos/sync reported no success ($($sync | ConvertTo-Json -Compress)). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "Write-Host \"Sync result: total_read=$($sync.total_read) total_upserts=$($sync.total_upserts)\"",
+            "$all = @(Invoke-RestMethod -Method Get -TimeoutSec 20 -Uri \"$Api/plc/silos\")",
+            "$g500 = @($all | Where-Object { $_.siloNo -ge 501 -and $_.siloNo -le 505 } | Sort-Object siloNo)",
+            "$g600 = @($all | Where-Object { $_.siloNo -ge 601 -and $_.siloNo -le 605 } | Sort-Object siloNo)",
+            "$g900 = @($all | Where-Object { $_.siloNo -ge 901 -and $_.siloNo -le 930 } | Sort-Object siloNo)",
+            "Write-Host '--- 500s (501-505) ---'",
+            "foreach ($s in $g500) { Write-Host (\"  Silo {0}: dbNo={1} code='{2}' name='{3}' qty={4} kg\" -f $s.siloNo, $s.dbNo, $s.materialCode, $s.materialName, $s.quantityKg) }",
+            "Write-Host '--- 600s (601-605) ---'",
+            "foreach ($s in $g600) { Write-Host (\"  Silo {0}: dbNo={1} code='{2}' name='{3}' qty={4} kg\" -f $s.siloNo, $s.dbNo, $s.materialCode, $s.materialName, $s.quantityKg) }",
+            "$c500 = @($g500 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialCode) }).Count",
+            "$c600 = @($g600 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialCode) }).Count",
+            "$pop900 = @($g900 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialCode) })",
+            "$n900 = @($g900 | Where-Object { -not [string]::IsNullOrWhiteSpace($_.materialName) }).Count",
+            "Write-Host \"--- 900s (901-930): total=$($g900.Count), with_code=$($pop900.Count), with_name=$n900 ---\"",
+            "foreach ($s in ($pop900 | Select-Object -First 8)) { Write-Host (\"  Silo {0}: dbNo={1} code='{2}' name='{3}' qty={4} kg\" -f $s.siloNo, $s.dbNo, $s.materialCode, $s.materialName, $s.quantityKg) }",
+            "if ($c500 -eq 0 -or $c600 -eq 0 -or $pop900.Count -eq 0) { Write-Host \"CHECK FAILED: missing populated codes (500s=$c500, 600s=$c600, 900s=$($pop900.Count)). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "Write-Host \"Backend silo checks passed (500s=$c500, 600s=$c600, 900s=$($pop900.Count) populated, $n900 named).\" -ForegroundColor Green",
+            f"Write-Host \"{name}: installed. To undo at any time, run: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Green",
+            "}",
+        ]
     return base + [
         "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
         "  Start-Sleep -Seconds 2",
@@ -77,7 +112,7 @@ def _verify_lines(profile: str, name: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--profile", choices=("orders", "weighbridge"), default="orders")
+    parser.add_argument("--profile", choices=("orders", "weighbridge", "silos"), default="orders")
     parser.add_argument("name")
     parser.add_argument("out", type=Path)
     parser.add_argument("bases")
@@ -85,13 +120,11 @@ def main() -> int:
     ns = parser.parse_args()
     name, out, bases, files = ns.name, ns.out, ns.bases.split(","), ns.files
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    svcs = _services_for_profile(ns.profile)
     entries = []
     for rel in files:
         new = (ROOT / rel).read_bytes().replace(b"\r\n", b"\n")
         accepted = sorted({norm_hash(b) for b in (at_commit(c, rel) for c in bases) if b is not None})
-        if not accepted:
-            print(f"{rel}: not found at any base commit")
-            return 2
         entries.append((rel, norm_hash(new), accepted, base64.b64encode(gzip.compress(new, 9, mtime=0)).decode()))
 
     lines = [
@@ -119,8 +152,9 @@ def main() -> int:
     ]
     for i, (rel, new_hash, accepted, b64) in enumerate(entries):
         sep = "," if i < len(entries) - 1 else ""
+        base_expr = "@()" if not accepted else "@('" + "','".join(accepted) + "')"
         lines += [
-            "  @{ Path = '" + rel.replace("/", "\\") + "'; New = '" + new_hash + "'; Base = @('" + "','".join(accepted) + "'); Data = @'",
+            "  @{ Path = '" + rel.replace("/", "\\") + "'; New = '" + new_hash + "'; Base = " + base_expr + "; Data = @'",
             chunks(b64),
             "'@ }" + sep,
         ]
@@ -130,7 +164,7 @@ def main() -> int:
         "$todo = @(); $bad = 0",
         "foreach ($f in $Files) {",
         "  $p = Join-Path $App $f.Path",
-        "  if (-not (Test-Path $p)) { Write-Host \"  MISSING  $($f.Path)\" -ForegroundColor Red; $bad++; continue }",
+        "  if (-not (Test-Path $p)) { if ($f.Base.Count -eq 0) { Write-Host \"  will create  $($f.Path)\"; $todo += $f } else { Write-Host \"  MISSING  $($f.Path)\" -ForegroundColor Red; $bad++ }; continue }",
         "  $h = Get-NormHash $p",
         "  if ($h -eq $f.New) { Write-Host \"  already new  $($f.Path)\" }",
         "  elseif ($f.Base -contains $h) { Write-Host \"  will update  $($f.Path)\"; $todo += $f }",
@@ -156,11 +190,15 @@ def main() -> int:
         "$rb = @('& {', \"`$ErrorActionPreference = 'Stop'\")",
         "foreach ($f in $todo) {",
         "  $src = Join-Path $App $f.Path; $dst = Join-Path $bk $f.Path",
-        "  New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null",
-        "  Copy-Item -LiteralPath $src -Destination $dst -Force",
-        "  $rb += \"Copy-Item -LiteralPath '$dst' -Destination '$src' -Force\"",
+        "  if (Test-Path $src) {",
+        "    New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null",
+        "    Copy-Item -LiteralPath $src -Destination $dst -Force",
+        "    $rb += \"Copy-Item -LiteralPath '$dst' -Destination '$src' -Force\"",
+        "  } else {",
+        "    $rb += \"Remove-Item -LiteralPath '$src' -Force -ErrorAction SilentlyContinue\"",
+        "  }",
         "}",
-        "$rb += \"foreach (`$s in 'Fakieh_backend','Fakieh_frontend') { if (Get-Service `$s -ErrorAction SilentlyContinue) { Restart-Service `$s -Force; Write-Host \"\"restarted `$s\"\" } }\"",
+        f"$rb += \"foreach (`$s in {svcs}) {{ if (Get-Service `$s -ErrorAction SilentlyContinue) {{ Restart-Service `$s -Force; Write-Host \"\"restarted `$s\"\" }} }}\"",
         "$rb += \"Write-Host 'Rollback done: the files are back as they were before the update.' -ForegroundColor Green\"",
         "$rb += '}'",
         "Set-Content -Path (Join-Path $bk 'ROLLBACK.ps1') -Value $rb -Encoding UTF8",
@@ -168,12 +206,14 @@ def main() -> int:
         "# 3. Write the new files and check them.",
         "foreach ($f in $todo) {",
         "  $p = Join-Path $App $f.Path",
+        "  $parent = Split-Path $p -Parent",
+        "  if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }",
         "  [IO.File]::WriteAllBytes($p, $f.Bytes)",
         "  if ((Get-NormHash $p) -ne $f.New) { Write-Host \"FAILED to write $($f.Path). Run $bk\\ROLLBACK.ps1\" -ForegroundColor Red; return }",
         "  Write-Host \"  updated  $($f.Path)\"",
         "}",
         "# 4. Restart the app so the backend loads the new code.",
-        "foreach ($s in 'Fakieh_backend','Fakieh_frontend') {",
+        f"foreach ($s in {svcs}) {{",
         "  if (Get-Service $s -ErrorAction SilentlyContinue) { Restart-Service $s -Force; Write-Host \"restarted $s\" } else { Write-Host \"service $s not found (not restarted)\" -ForegroundColor Yellow }",
         "}",
     ]
@@ -182,7 +222,8 @@ def main() -> int:
     out.write_text("\n".join(lines) + "\n\n", encoding="utf-8")
     print(f"wrote {out} ({out.stat().st_size} bytes) for {len(entries)} files")
     for rel, new_hash, accepted, _ in entries:
-        print(f"  {rel}: accepts {len(accepted)} base version(s)")
+        desc = "NEW file" if not accepted else f"accepts {len(accepted)} base version(s)"
+        print(f"  {rel}: {desc}")
     return 0
 
 
