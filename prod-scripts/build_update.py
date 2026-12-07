@@ -1,6 +1,6 @@
 """Build a paste-proof PowerShell update script for Fakieh production.
 
-    python prod-scripts/build_update.py <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
+    python prod-scripts/build_update.py [--profile orders|weighbridge] <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
 
 Each <file> (path from the repo root) is shipped as it is in the working tree. The script only writes
 when every file on the server equals that file at one of the base commits (line endings ignored), or
@@ -11,6 +11,7 @@ The server's state is backed up first and a rollback script is written next to t
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import gzip
 import hashlib
@@ -34,11 +35,55 @@ def chunks(text: str, width: int = 120):
     return "\n".join(text[i:i + width] for i in range(0, len(text), width))
 
 
+def _verify_lines(profile: str, name: str) -> list[str]:
+    base = [
+        "# 5. Ask the running backend.",
+        "$Api = 'http://127.0.0.1:5000/api'; if ($env:FAKIEH_API_PORT) { $Api = \"http://127.0.0.1:$($env:FAKIEH_API_PORT)/api\" }",
+        "$ok = $false",
+    ]
+    if profile == "weighbridge":
+        return base + [
+            "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
+            "  Start-Sleep -Seconds 2",
+            "  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri \"$Api/truck-entry/scales\"; $ok = ($r.StatusCode -eq 200) } catch {}",
+            "}",
+            "if (-not $ok) { Write-Host \"CHECK FAILED: the backend does not answer at $Api. To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "$sc = Invoke-RestMethod -Method Get -TimeoutSec 10 -Uri \"$Api/truck-entry/scales\"",
+            "$s1 = ($sc.scales | Where-Object { $_.scale -eq 1 }).ip",
+            "$s2 = ($sc.scales | Where-Object { $_.scale -eq 2 }).ip",
+            "if ($s1 -ne '192.168.1.220' -or $s2 -ne '192.168.1.200') { Write-Host \"CHECK FAILED: unexpected scale IPs (Scale 1=$s1, Scale 2=$s2). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "$op = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri \"$Api/truck-entry/orders/open\"",
+            "if ($op.StatusCode -ne 200) { Write-Host \"CHECK FAILED: open trips check failed ($($op.StatusCode)). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "$badTruckStatus = 0",
+            "try { Invoke-WebRequest -UseBasicParsing -Method Post -TimeoutSec 10 -ContentType 'application/json' -Uri \"$Api/trucks/\" -Body '{}' | Out-Null; $badTruckStatus = 200 } catch { if ($_.Exception.Response) { $badTruckStatus = [int]$_.Exception.Response.StatusCode } }",
+            "if ($badTruckStatus -ne 400) { Write-Host \"CHECK FAILED: truck validation probe returned HTTP $badTruckStatus (expected 400). To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "Write-Host 'Backend weighbridge checks passed (Scale 1=.220, Scale 2=.200, open trips ok, quick-truck validation ok).' -ForegroundColor Green",
+            f"Write-Host \"{name}: installed. To undo at any time, run: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Green",
+            "}",
+        ]
+    return base + [
+        "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
+        "  Start-Sleep -Seconds 2",
+        "  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri \"$Api/weighbridge-orders?status=open\"; $ok = ($r.StatusCode -eq 200) } catch {}",
+        "}",
+        "if (-not $ok) { Write-Host \"CHECK FAILED: the backend does not answer at $Api. To undo: run $bk\\ROLLBACK.ps1\" -ForegroundColor Red; return }",
+        "$probe = '{\"dry_run\": true, \"rows\": [{\"row\": 7, \"farm_code\": 34, \"farm_name\": \"Check\", \"quantity_exp\": 15, \"feed_code\": 102010008, \"feed_name\": \"Check\", \"production_num\": 1}]}'",
+        "$r = Invoke-RestMethod -Method Post -TimeoutSec 20 -ContentType 'application/json' -Uri \"$Api/weighbridge-orders/import\" -Body $probe",
+        "if ($r.dry_run -and $r.rows -eq 1 -and $r.error_count -eq 0) { Write-Host 'Backend import check passed (dry run, nothing saved).' -ForegroundColor Green } else { Write-Host \"CHECK FAILED: $($r | ConvertTo-Json -Compress)\" -ForegroundColor Red; return }",
+        f"Write-Host '{name}: installed. Open Management > Orders and import the .xlsm sheet.' -ForegroundColor Green",
+        "}",
+    ]
+
+
 def main() -> int:
-    if len(sys.argv) < 5:
-        print(__doc__)
-        return 2
-    name, out, bases, files = sys.argv[1], Path(sys.argv[2]), sys.argv[3].split(","), sys.argv[4:]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--profile", choices=("orders", "weighbridge"), default="orders")
+    parser.add_argument("name")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("bases")
+    parser.add_argument("files", nargs="+")
+    ns = parser.parse_args()
+    name, out, bases, files = ns.name, ns.out, ns.bases.split(","), ns.files
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     entries = []
     for rel in files:
@@ -131,20 +176,8 @@ def main() -> int:
         "foreach ($s in 'Fakieh_backend','Fakieh_frontend') {",
         "  if (Get-Service $s -ErrorAction SilentlyContinue) { Restart-Service $s -Force; Write-Host \"restarted $s\" } else { Write-Host \"service $s not found (not restarted)\" -ForegroundColor Yellow }",
         "}",
-        "# 5. Ask the running backend.",
-        "$Api = 'http://127.0.0.1:5000/api'; if ($env:FAKIEH_API_PORT) { $Api = \"http://127.0.0.1:$($env:FAKIEH_API_PORT)/api\" }",
-        "$ok = $false",
-        "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
-        "  Start-Sleep -Seconds 2",
-        "  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri \"$Api/weighbridge-orders?status=open\"; $ok = ($r.StatusCode -eq 200) } catch {}",
-        "}",
-        "if (-not $ok) { Write-Host \"CHECK FAILED: the backend does not answer at $Api. To undo: run $bk\\ROLLBACK.ps1\" -ForegroundColor Red; return }",
-        "$probe = '{\"dry_run\": true, \"rows\": [{\"row\": 7, \"farm_code\": 34, \"farm_name\": \"Check\", \"quantity_exp\": 15, \"feed_code\": 102010008, \"feed_name\": \"Check\", \"production_num\": 1}]}'",
-        "$r = Invoke-RestMethod -Method Post -TimeoutSec 20 -ContentType 'application/json' -Uri \"$Api/weighbridge-orders/import\" -Body $probe",
-        "if ($r.dry_run -and $r.rows -eq 1 -and $r.error_count -eq 0) { Write-Host 'Backend import check passed (dry run, nothing saved).' -ForegroundColor Green } else { Write-Host \"CHECK FAILED: $($r | ConvertTo-Json -Compress)\" -ForegroundColor Red; return }",
-        f"Write-Host '{name}: installed. Open Management > Orders and import the .xlsm sheet.' -ForegroundColor Green",
-        "}",
     ]
+    lines += _verify_lines(ns.profile, name)
     # The blank line at the end runs the block when it is pasted into a console.
     out.write_text("\n".join(lines) + "\n\n", encoding="utf-8")
     print(f"wrote {out} ({out.stat().st_size} bytes) for {len(entries)} files")

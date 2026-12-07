@@ -1,5 +1,6 @@
 """Orders from the planning Excel sheet, and the Dispatch and Receive Memo page."""
 
+import re
 import unittest
 
 from services import dispatch_memo as memo
@@ -115,6 +116,34 @@ class MemoTests(unittest.TestCase):
         self.assertEqual(("08:10 PM", "08:11 PM"), (v["arrivalTime"], v["departureTime"]))  # Riyadh = UTC+3
         self.assertEqual(("15,240 kg", "41,760 kg", "26,520 kg"), (v["entryWeight"], v["exitWeight"], v["netWeight"]))
         self.assertEqual(("520", "Maize - 100", "Demo Haulage"), (v["bags"], v["product"], v["carrier"]))
+        self.assertEqual(("", ""), (v["poNumber"], v["productionReference"]))
+
+    def test_po_and_production_ref_are_optional_and_escaped(self):
+        trip = dict(TRIP, po_number="PO-2026-<884>", production_ref="PR-9910 & A")
+        v = memo.memo_values(trip)
+        self.assertEqual(("PO-2026-<884>", "PR-9910 & A"), (v["poNumber"], v["productionReference"]))
+        page = memo.build_memo_html(trip)
+        self.assertIn("P.O. Number", page)
+        self.assertIn("رقم أمر الشراء", page)
+        self.assertIn("Production Reference", page)
+        self.assertIn("رقم أمر الانتاج", page)
+        self.assertIn('data-memo="poNumber">PO-2026-&lt;884&gt;<', page)
+        self.assertIn('data-memo="productionReference">PR-9910 &amp; A<', page)
+        blank = memo.build_memo_html({"ticket": "TE-BLANK"})
+        self.assertIn('data-memo="poNumber">&nbsp;<', blank)
+        self.assertIn('data-memo="productionReference">&nbsp;<', blank)
+
+    def test_pdf_fits_on_one_a4_page_when_browser_available(self):
+        if not memo.browser_candidates():
+            self.skipTest("Chrome/Edge not installed on this machine")
+        for sample in (
+            dict(TRIP, order_no=42, po_number="PO-2026-884", production_ref="PR-9910"),
+            {"ticket": "TE-BLANK"},
+        ):
+            pdf = memo.html_to_pdf(memo.build_memo_html(sample))
+            self.assertTrue(pdf.startswith(b"%PDF"))
+            pages = len(re.findall(rb"/Type\s*/Page(?!s)\b", pdf))
+            self.assertEqual(1, pages, f"Expected 1 A4 page, got {pages}")
 
     def test_missing_details_stay_empty_for_the_pen(self):
         v = memo.memo_values({"ticket": "TE-1"})

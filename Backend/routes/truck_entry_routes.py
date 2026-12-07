@@ -20,7 +20,35 @@ truck_entry_bp = Blueprint("truck_entry", __name__, url_prefix="/api/truck-entry
 TIMEZONE_NAME = BUSINESS_TZ_NAME
 
 
-LOADING_POINTS = (1, 2, 3)
+LOADING_POINTS = ("1", "2", "3", "Intake 1", "Intake 2")
+
+_LOADING_POINT_ALIASES = {
+    "1": "1",
+    "loading point 1": "1",
+    "2": "2",
+    "loading point 2": "2",
+    "3": "3",
+    "loading point 3": "3",
+    "intake 1": "Intake 1",
+    "intake1": "Intake 1",
+    "intake 2": "Intake 2",
+    "intake2": "Intake 2",
+}
+
+
+def _parse_loading_point(raw):
+    """Normalise an optional loading_point value. Returns (canonical, error)."""
+    if raw is None or raw == "":
+        return None, None
+    if isinstance(raw, bool):
+        return None, "loading_point must be 1, 2, 3, Intake 1 or Intake 2"
+    key = " ".join(str(raw).strip().lower().split())
+    if not key:
+        return None, None
+    canonical = _LOADING_POINT_ALIASES.get(key)
+    if canonical is None:
+        return None, "loading_point must be 1, 2, 3, Intake 1 or Intake 2"
+    return canonical, None
 
 
 def _utcnow():
@@ -75,10 +103,10 @@ def _order_dict(order: TruckWeighOrder, truck_map=None, driver_map=None):
 
 
 def _apply_memo_details(order: TruckWeighOrder, data: dict):
-    """Optional memo details (bags, notes, scale operator). Returns an error text or None.
+    """Optional memo details (bags, notes, scale operator, P.O. number, production ref).
 
-    Only the keys that are present are touched, so an exit capture that sends none of them
-    behaves exactly as before.
+    Returns an error text or None. Only the keys that are present are touched, so an
+    exit capture that sends none of them behaves exactly as before.
     """
     if "bags" in data:
         raw = data.get("bags")
@@ -96,6 +124,10 @@ def _apply_memo_details(order: TruckWeighOrder, data: dict):
         order.memo_notes = (str(data.get("notes") or "").strip()[:500]) or None
     if "operator" in data:
         order.exit_operator = (str(data.get("operator") or "").strip()[:100]) or None
+    if "po_number" in data:
+        order.po_number = (str(data.get("po_number") or "").strip()[:100]) or None
+    if "production_ref" in data:
+        order.production_ref = (str(data.get("production_ref") or "").strip()[:100]) or None
     return None
 
 
@@ -321,7 +353,7 @@ def create_order():
                          f"not {material_code}",
             }), 400
 
-    # Optional driver (from Management > Drivers) and loading point (1, 2 or 3).
+    # Optional driver (from Management > Drivers) and loading point (1, 2, 3, Intake 1 or Intake 2).
     wb_driver = None
     raw_driver = data.get("driver_id")
     if raw_driver is not None and raw_driver != "":
@@ -330,12 +362,9 @@ def create_order():
         wb_driver = Driver.query.get(int(str(raw_driver).strip()))
         if wb_driver is None:
             return jsonify({"error": f"Driver {raw_driver} not found"}), 400
-    loading_point = None
-    raw_lp = data.get("loading_point")
-    if raw_lp is not None and raw_lp != "":
-        if isinstance(raw_lp, bool) or not str(raw_lp).strip().isdigit() or int(str(raw_lp).strip()) not in LOADING_POINTS:
-            return jsonify({"error": "loading_point must be 1, 2 or 3"}), 400
-        loading_point = int(str(raw_lp).strip())
+    loading_point, lp_error = _parse_loading_point(data.get("loading_point"))
+    if lp_error:
+        return jsonify({"error": lp_error}), 400
 
     if not material_code:
         return jsonify({"error": "material_code is required"}), 400

@@ -33,12 +33,21 @@ export interface TruckWeighOrder {
   /** Driver and loading point chosen on the weighbridge for this trip (optional). */
   driver_id?: number | null;
   driver_name?: string | null;
-  loading_point?: number | null;
+  loading_point?: string | number | null;
   /** For the printed Dispatch and Receive Memo. */
   truck_company?: string | null;
   bags?: number | null;
   memo_notes?: string | null;
   exit_operator?: string | null;
+  po_number?: string | null;
+  production_ref?: string | null;
+}
+
+export interface TruckOption {
+  id: number;
+  license: string;
+  model: string;
+  capacity?: string;
 }
 
 /** Optional details typed at exit for the printed memo. */
@@ -46,6 +55,8 @@ export interface MemoDetails {
   bags?: string;
   notes?: string;
   operator?: string;
+  po_number?: string;
+  production_ref?: string;
 }
 
 export interface DriverOption {
@@ -69,6 +80,34 @@ export async function fetchAllDrivers(signal?: AbortSignal): Promise<DriverOptio
     offset += items.length;
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Every truck from Management > Trucks, for the weighbridge dropdown. */
+export async function fetchAllTrucks(signal?: AbortSignal): Promise<TruckOption[]> {
+  const out: TruckOption[] = [];
+  let offset = 0;
+  for (let page = 0; page < 100; page++) {
+    const res = await fetch(`${API_BASE_URL}/trucks/?limit=2000&offset=${offset}`, { signal });
+    const data = await parseJson<TruckOption[] | { items?: TruckOption[]; has_more?: boolean }>(res);
+    if (Array.isArray(data)) return data;
+    const items = data.items ?? [];
+    out.push(...items);
+    if (!data.has_more || items.length === 0) break;
+    offset += items.length;
+  }
+  return out;
+}
+
+/** Quick-create a truck by plate number from the weighbridge entry dropdown. */
+export async function quickCreateTruck(
+  license: string
+): Promise<TruckOption & { existing?: boolean }> {
+  const res = await fetch(`${API_BASE_URL}/trucks/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ license, quick: true }),
+  });
+  return parseJson(res);
 }
 
 export interface SiloOption {
@@ -125,7 +164,7 @@ export async function createTruckWeighOrder(
   siloNo?: number | null,
   orderNo?: number | null,
   driverId?: number | null,
-  loadingPoint?: number | null
+  loadingPoint?: string | number | null
 ): Promise<TruckWeighOrder> {
   const res = await fetch(`${BASE}/orders`, {
     method: "POST",
@@ -136,7 +175,7 @@ export async function createTruckWeighOrder(
       ...(siloNo != null ? { silo_no: siloNo } : {}),
       ...(orderNo != null ? { order_no: orderNo } : {}),
       ...(driverId != null ? { driver_id: driverId } : {}),
-      ...(loadingPoint != null ? { loading_point: loadingPoint } : {}),
+      ...(loadingPoint != null && loadingPoint !== "" ? { loading_point: loadingPoint } : {}),
     }),
   });
   const text = await res.text();
@@ -205,6 +244,19 @@ export async function saveSecondWeight(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ weight, ...memo }),
+  });
+  return parseJson(res);
+}
+
+/** Update optional memo details (bags, notes, operator, P.O. number, production ref). */
+export async function updateMemoDetails(
+  orderId: number,
+  memo: MemoDetails
+): Promise<TruckWeighOrder> {
+  const res = await fetch(`${BASE}/orders/${orderId}/memo`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(memo),
   });
   return parseJson(res);
 }

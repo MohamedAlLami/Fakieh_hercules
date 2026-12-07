@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Plus } from "lucide-react";
 
 export interface SearchableOption {
   value: string;
@@ -21,6 +21,10 @@ interface Props {
   testId?: string;
   /** Let the list be wider than the field when the rows are long (pixels). */
   listMinWidth?: number;
+  /** Optional quick-create callback when typed text has no exact match. */
+  onCreateOption?: (text: string) => void | Promise<void>;
+  createLabel?: (text: string) => string;
+  creating?: boolean;
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
@@ -39,6 +43,9 @@ export function SearchableSelect({
   icon,
   testId,
   listMinWidth,
+  onCreateOption,
+  createLabel,
+  creating = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -62,6 +69,18 @@ export function SearchableSelect({
     return hits.slice().sort((x, y) => starts(x) - starts(y));
   }, [options, query]);
 
+  const trimmedQuery = query.trim();
+  const hasExactMatch = useMemo(() => {
+    const q = norm(trimmedQuery);
+    if (!q) return false;
+    return options.some(
+      (o) => norm(o.label) === q || (o.keywords ? norm(o.keywords) === q : false)
+    );
+  }, [options, trimmedQuery]);
+
+  const showCreate = Boolean(onCreateOption && trimmedQuery && !hasExactMatch);
+  const totalCount = filtered.length + (showCreate ? 1 : 0);
+
   // Opening: start on the current choice. Typing: start on the first match.
   useEffect(() => {
     if (!open) return;
@@ -74,7 +93,7 @@ export function SearchableSelect({
     listRef.current
       ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [open, active, filtered.length]);
+  }, [open, active, totalCount]);
 
   const close = () => {
     setOpen(false);
@@ -87,6 +106,14 @@ export function SearchableSelect({
     inputRef.current?.blur();
   };
 
+  const triggerCreate = () => {
+    if (!onCreateOption || !trimmedQuery || creating) return;
+    const text = trimmedQuery;
+    close();
+    inputRef.current?.blur();
+    void onCreateOption(text);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -94,13 +121,16 @@ export function SearchableSelect({
         setOpen(true);
         return;
       }
-      if (filtered.length === 0) return;
+      if (totalCount === 0) return;
       const step = e.key === "ArrowDown" ? 1 : -1;
-      setActive((i) => (i + step + filtered.length) % filtered.length);
+      setActive((i) => (i + step + totalCount) % totalCount);
     } else if (e.key === "Enter") {
       if (open && filtered[active]) {
         e.preventDefault();
         pick(filtered[active]);
+      } else if (open && showCreate && active === filtered.length && !creating) {
+        e.preventDefault();
+        triggerCreate();
       }
     } else if (e.key === "Escape") {
       if (open) {
@@ -173,29 +203,53 @@ export function SearchableSelect({
             className="max-h-60 overflow-y-auto"
             data-testid={testId ? `${testId}-list` : undefined}
           >
-            {filtered.length === 0 ? (
+            {filtered.length === 0 && !showCreate ? (
               <div className="px-3 py-2 text-xs wb-text-muted">
-                {options.length === 0 ? emptyText : `No match for "${query.trim()}"`}
+                {options.length === 0 ? emptyText : `No match for "${trimmedQuery}"`}
               </div>
             ) : (
-              filtered.map((o, i) => (
-                <div
-                  key={o.value}
-                  role="option"
-                  aria-selected={o.value === value}
-                  data-index={i}
-                  data-active={i === active ? "true" : undefined}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseMove={() => setActive(i)}
-                  onClick={() => pick(o)}
-                  className="wb-option flex cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm"
-                >
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                    {o.value === value && <Check className="h-3.5 w-3.5 wb-text-cyan" />}
-                  </span>
-                  <span className="truncate">{o.label}</span>
-                </div>
-              ))
+              <>
+                {filtered.map((o, i) => (
+                  <div
+                    key={o.value}
+                    role="option"
+                    aria-selected={o.value === value}
+                    data-index={i}
+                    data-active={i === active ? "true" : undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseMove={() => setActive(i)}
+                    onClick={() => pick(o)}
+                    className="wb-option flex cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm"
+                  >
+                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                      {o.value === value && <Check className="h-3.5 w-3.5 wb-text-cyan" />}
+                    </span>
+                    <span className="truncate">{o.label}</span>
+                  </div>
+                ))}
+                {showCreate && (
+                  <div
+                    role="option"
+                    aria-selected={false}
+                    data-index={filtered.length}
+                    data-active={active === filtered.length ? "true" : undefined}
+                    data-testid={testId ? `${testId}-create` : undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseMove={() => setActive(filtered.length)}
+                    onClick={triggerCreate}
+                    className="wb-option flex cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium wb-text-cyan"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {creating
+                        ? "Saving…"
+                        : createLabel
+                          ? createLabel(trimmedQuery)
+                          : `Add "${trimmedQuery}" (Press Enter)`}
+                    </span>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </PopoverPrimitive.Content>

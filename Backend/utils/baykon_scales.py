@@ -9,19 +9,19 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Optional
 
-# Scale 1 = entry (IN) @ .200, Scale 2 = exit (OUT) @ .220
+# Scale 1 = entry (IN) @ .220, Scale 2 = exit (OUT) @ .200 (flipped to match physical wiring)
 SCALES: dict[int, dict[str, str]] = {
     1: {
         "name": "Scale 1",
         "role": "entry",
-        "ip": "192.168.1.200",
-        "mac": "44-6F-D8-20-13-85",
+        "ip": "192.168.1.220",
+        "mac": "44:6F:D8:20:34:D1",
     },
     2: {
         "name": "Scale 2",
         "role": "exit",
-        "ip": "192.168.1.220",
-        "mac": "44:6F:D8:20:34:D1",
+        "ip": "192.168.1.200",
+        "mac": "44-6F-D8-20-13-85",
     },
 }
 

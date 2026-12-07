@@ -40,11 +40,13 @@ class TruckWeighOrder(db.Model):
     # The driver's name is copied so the log keeps it if the driver list changes later.
     wb_driver_id = db.Column(db.Integer)
     wb_driver_name = db.Column(db.String(100))
-    loading_point = db.Column(db.Integer)
+    loading_point = db.Column(db.String(30))
     # Details for the printed Dispatch and Receive Memo (all optional, typed at exit).
     bags = db.Column(db.Integer)
     memo_notes = db.Column(db.String(500))
     exit_operator = db.Column(db.String(100))
+    po_number = db.Column(db.String(100))
+    production_ref = db.Column(db.String(100))
 
     def compute_net(self):
         if self.first_weight_kg is None or self.second_weight_kg is None:
@@ -94,6 +96,8 @@ class TruckWeighOrder(db.Model):
             "bags": self.bags,
             "memo_notes": self.memo_notes,
             "exit_operator": self.exit_operator,
+            "po_number": self.po_number,
+            "production_ref": self.production_ref,
         }
 
 
@@ -124,14 +128,31 @@ def ensure_truck_weigh_orders_table():
         "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS wb_order_qty_kg DOUBLE PRECISION",
         "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS wb_driver_id INTEGER",
         "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS wb_driver_name VARCHAR(100)",
-        "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS loading_point INTEGER",
+        "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS loading_point VARCHAR(30)",
         "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS bags INTEGER",
         "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS memo_notes VARCHAR(500)",
         "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS exit_operator VARCHAR(100)",
+        "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS po_number VARCHAR(100)",
+        "ALTER TABLE truck_weigh_orders ADD COLUMN IF NOT EXISTS production_ref VARCHAR(100)",
     ]
     try:
         for stmt in column_statements + index_statements:
             db.session.execute(text(stmt))
+        if db.engine.dialect.name == "postgresql":
+            row = db.session.execute(
+                text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name = 'truck_weigh_orders' AND column_name = 'loading_point'"
+                )
+            ).fetchone()
+            if row and row[0] != "character varying":
+                db.session.execute(
+                    text(
+                        "ALTER TABLE truck_weigh_orders "
+                        "ALTER COLUMN loading_point TYPE VARCHAR(30) USING loading_point::text"
+                    )
+                )
         db.session.commit()
     except Exception:
         db.session.rollback()

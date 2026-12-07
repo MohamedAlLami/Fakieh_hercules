@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { MemoDetails, TruckWeighOrder } from "../../api/truckEntry";
+import { updateMemoDetails, type MemoDetails, type TruckWeighOrder } from "../../api/truckEntry";
 import { printMemo, saveMemoPdf } from "../../utils/printMemo";
 
 const OPERATOR_KEY = "wb.scaleOperator";
@@ -46,6 +46,8 @@ export function ExitMemoPrompt({
   onConfirm: (details: MemoDetails) => void;
 }) {
   const [bags, setBags] = useState("");
+  const [poNumber, setPoNumber] = useState("");
+  const [productionRef, setProductionRef] = useState("");
   const [operator, setOperator] = useState(rememberedOperator);
   const [notes, setNotes] = useState("");
   const bagsRef = useRef<HTMLInputElement>(null);
@@ -53,6 +55,8 @@ export function ExitMemoPrompt({
   useEffect(() => {
     if (!open) return;
     setBags("");
+    setPoNumber("");
+    setProductionRef("");
     setNotes("");
     setOperator(rememberedOperator());
     const t = setTimeout(() => bagsRef.current?.focus(), 60);
@@ -66,7 +70,13 @@ export function ExitMemoPrompt({
     } catch {
       /* the name is simply not remembered */
     }
-    onConfirm({ bags: withBags ? bags.trim() : "", notes: notes.trim(), operator: name });
+    onConfirm({
+      bags: withBags ? bags.trim() : "",
+      notes: notes.trim(),
+      operator: name,
+      po_number: poNumber.trim(),
+      production_ref: productionRef.trim(),
+    });
   };
 
   return (
@@ -82,8 +92,8 @@ export function ExitMemoPrompt({
           <DialogHeader>
             <DialogTitle>Number of bags</DialogTitle>
             <DialogDescription className="text-slate-300 light:text-gray-600">
-              Exit weight {weightKg == null ? "—" : `${Math.round(weightKg).toLocaleString()} kg`}. Type the
-              bags for the memo, or skip.
+              Exit weight {weightKg == null ? "—" : `${Math.round(weightKg).toLocaleString()} kg`}. Enter
+              optional memo details (bags, P.O., production ref), or skip.
             </DialogDescription>
           </DialogHeader>
 
@@ -100,6 +110,34 @@ export function ExitMemoPrompt({
               onChange={(e) => setBags(e.target.value)}
               data-testid="exit-memo-bags"
             />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className={labelClass} htmlFor="exit-memo-po-number">P.O. Number</label>
+              <input
+                id="exit-memo-po-number"
+                type="text"
+                maxLength={100}
+                placeholder="Optional"
+                className={fieldClass}
+                value={poNumber}
+                onChange={(e) => setPoNumber(e.target.value)}
+                data-testid="exit-memo-po-number"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className={labelClass} htmlFor="exit-memo-production-ref">Production Reference</label>
+              <input
+                id="exit-memo-production-ref"
+                type="text"
+                maxLength={100}
+                placeholder="Optional"
+                className={fieldClass}
+                value={productionRef}
+                onChange={(e) => setProductionRef(e.target.value)}
+                data-testid="exit-memo-production-ref"
+              />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
@@ -153,15 +191,19 @@ type MemoAction = "pdf" | "both" | "print";
 export function MemoActionsDialog({
   order,
   title,
+  onUpdated,
   onClose,
 }: {
   order: TruckWeighOrder | null;
   title?: string;
+  onUpdated?: (order: TruckWeighOrder) => void;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState<MemoAction | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [poNumber, setPoNumber] = useState("");
+  const [productionRef, setProductionRef] = useState("");
 
   useEffect(() => {
     setBusy(null);
@@ -169,20 +211,44 @@ export function MemoActionsDialog({
     setFailed(false);
   }, [order?.id]);
 
+  useEffect(() => {
+    setPoNumber(order?.po_number ?? "");
+    setProductionRef(order?.production_ref ?? "");
+  }, [order?.id, order?.po_number, order?.production_ref]);
+
   const run = async (action: MemoAction) => {
     if (!order || busy) return;
     setBusy(action);
     setNote(null);
     setFailed(false);
+    const nextPo = poNumber.trim();
+    const nextProd = productionRef.trim();
+    const curPo = (order.po_number ?? "").trim();
+    const curProd = (order.production_ref ?? "").trim();
+    let activeOrder = order;
+    if (nextPo !== curPo || nextProd !== curProd) {
+      try {
+        activeOrder = await updateMemoDetails(order.id, {
+          po_number: nextPo,
+          production_ref: nextProd,
+        });
+        onUpdated?.(activeOrder);
+      } catch (err) {
+        setBusy(null);
+        setFailed(true);
+        setNote(err instanceof Error ? err.message : "Could not save memo details");
+        return;
+      }
+    }
     const problems: string[] = [];
     let saved = false;
     if (action !== "print") {
-      const err = await saveMemoPdf(order);
+      const err = await saveMemoPdf(activeOrder);
       if (err) problems.push(`${err}. Use Print and choose "Save as PDF" as the printer.`);
       else saved = true;
     }
     if (action !== "pdf") {
-      const err = await printMemo(order);
+      const err = await printMemo(activeOrder);
       if (err) problems.push(err);
     }
     setBusy(null);
@@ -210,6 +276,37 @@ export function MemoActionsDialog({
             ) : null}
           </DialogDescription>
         </DialogHeader>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label className={labelClass} htmlFor="memo-actions-po-number">P.O. Number</label>
+            <input
+              id="memo-actions-po-number"
+              type="text"
+              maxLength={100}
+              placeholder="Optional"
+              className={fieldClass}
+              value={poNumber}
+              disabled={!!busy}
+              onChange={(e) => setPoNumber(e.target.value)}
+              data-testid="memo-actions-po-number"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className={labelClass} htmlFor="memo-actions-production-ref">Production Reference</label>
+            <input
+              id="memo-actions-production-ref"
+              type="text"
+              maxLength={100}
+              placeholder="Optional"
+              className={fieldClass}
+              value={productionRef}
+              disabled={!!busy}
+              onChange={(e) => setProductionRef(e.target.value)}
+              data-testid="memo-actions-production-ref"
+            />
+          </div>
+        </div>
 
         <div className="grid gap-2">
           <Button

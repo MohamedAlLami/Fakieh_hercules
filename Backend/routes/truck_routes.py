@@ -1,5 +1,6 @@
 import os
 from flask import Blueprint, request, jsonify
+from sqlalchemy import func
 from models import db
 from models.truck import Truck, Driver
 
@@ -50,18 +51,33 @@ def get_truck(truck_id):
 # Add new truck
 @truck_bp.route('/', methods=['POST'])
 def add_truck():
-    data = request.json
+    data = request.get_json(force=True, silent=True) or {}
+    plate = " ".join(str(data.get("license") or "").split())
+    if not plate:
+        return jsonify({"error": "Truck plate (license) is required"}), 400
+
+    if data.get("quick"):
+        existing = Truck.query.filter(
+            func.lower(func.trim(Truck.license)) == plate.lower()
+        ).first()
+        if existing:
+            return jsonify({**existing.to_dict(), "existing": True}), 200
+
     truck = Truck(
-        license=data['license'],
-        model=data.get('model', '') or '',
-        year=data.get('year', '') or '',
-        capacity=data['capacity'],
-        company=data['company'],
-        status=data.get('status', 'active'),
-        contact=data['contact']
+        license=plate,
+        model=str(data.get('model') or '').strip(),
+        year=str(data.get('year') or '').strip(),
+        capacity=str(data.get('capacity') or '').strip(),
+        company=str(data.get('company') or '').strip(),
+        status=str(data.get('status') or 'active').strip() or 'active',
+        contact=str(data.get('contact') or '').strip(),
     )
-    db.session.add(truck)
-    db.session.commit()
+    try:
+        db.session.add(truck)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": "Failed to add truck", "detail": str(e)}), 500
     return jsonify(truck.to_dict()), 201
 
 # Update truck

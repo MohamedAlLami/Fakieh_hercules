@@ -523,7 +523,14 @@ export default function Weighbridge() {
           </div>
         </div>
       </div>
-      <MemoActionsDialog order={memoOrder} onClose={() => setMemoOrder(null)} />
+      <MemoActionsDialog
+        order={memoOrder}
+        onUpdated={(updated) => {
+          setMemoOrder(updated);
+          setCompletedRows((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+        }}
+        onClose={() => setMemoOrder(null)}
+      />
     </WaterSystemLayout>
   );
 }

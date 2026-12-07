@@ -48,7 +48,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { API_BASE_URL } from "../../config/api";
 import { useMaterialCodes } from "../../constants/materialCodes";
 import truck3 from "@/assets/truck3.png";
 import { TempSiloDialog } from "../../components/water-system/TempSiloDialog";
@@ -61,11 +60,13 @@ import {
   createTruckWeighOrder,
   deleteTruckWeighOrder,
   fetchAllDrivers,
+  fetchAllTrucks,
   fetchCompletedToday,
   fetchOpenOrders,
   fetchScaleLive,
   fetchSilosForMaterial,
   fetchTruckWeighOrder,
+  quickCreateTruck,
   saveFirstWeight,
   saveSecondWeight,
   type DriverOption,
@@ -73,15 +74,9 @@ import {
   type ScaleLiveReading,
   type SilosForMaterial,
   type SiloOption,
+  type TruckOption,
   type TruckWeighOrder,
 } from "../../api/truckEntry";
-
-interface TruckOption {
-  id: number;
-  license: string;
-  model: string;
-  capacity?: string;
-}
 
 function fmtTime(ts?: string | null) {
   if (!ts) return "—";
@@ -139,6 +134,7 @@ export default function TruckEntry() {
   // Driver (from Management > Drivers) and loading point 1-3, both optional.
   const [newDriverId, setNewDriverId] = useState("");
   const [newLoadingPoint, setNewLoadingPoint] = useState("");
+  const [savingTruck, setSavingTruck] = useState(false);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [wbOrders, setWbOrders] = useState<WeighbridgeOrder[]>([]);
   const [silos, setSilos] = useState<SilosForMaterial>(NO_SILOS);
@@ -190,6 +186,7 @@ export default function TruckEntry() {
     return list.map((t) => ({
       value: String(t.id),
       label: `${t.license}${t.model ? ` — ${t.model}` : ""}`,
+      keywords: t.license,
     }));
   }, [availableTrucks, truckData, newTruckId]);
   const orderOptions = useMemo(
@@ -224,6 +221,8 @@ export default function TruckEntry() {
       { value: "1", label: "Loading point 1" },
       { value: "2", label: "Loading point 2" },
       { value: "3", label: "Loading point 3" },
+      { value: "Intake 1", label: "Intake 1" },
+      { value: "Intake 2", label: "Intake 2" },
     ],
     []
   );
@@ -362,12 +361,11 @@ export default function TruckEntry() {
     }
   }, []);
 
-  const fetchTrucks = useCallback(async () => {
+  const fetchTrucks = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/trucks/`);
-      const data = await res.json();
-      setTruckData(Array.isArray(data) ? data : data?.items ?? []);
-    } catch {
+      setTruckData(await fetchAllTrucks(signal));
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === "AbortError") return;
       setTruckData([]);
     }
   }, []);
@@ -376,7 +374,7 @@ export default function TruckEntry() {
     // Abort the initial /open + /today loads if the operator navigates away
     // before they resolve (these can take seconds on a loaded backend).
     const controller = new AbortController();
-    fetchTrucks();
+    void fetchTrucks(controller.signal);
     void refreshData(controller.signal);
     return () => controller.abort();
   }, [fetchTrucks, refreshData]);
@@ -449,6 +447,64 @@ export default function TruckEntry() {
   function clearActiveOrder() {
     setActiveOrder(null);
   }
+
+  const selectTruckById = useCallback(
+    (truckIdStr: string) => {
+      setNewTruckId(truckIdStr);
+      // Propose the driver assigned to this truck; the operator can change it.
+      const usual =
+        drivers.find((d) => String(d.truck_id) === truckIdStr && d.status === "Active") ??
+        drivers.find((d) => String(d.truck_id) === truckIdStr);
+      setNewDriverId(usual ? String(usual.id) : "");
+      if (activeOrder?.status === "awaiting_first") setActiveOrder(null);
+    },
+    [drivers, activeOrder]
+  );
+
+  const handleQuickCreateTruck = useCallback(
+    async (rawPlate: string) => {
+      const plate = rawPlate.trim().replace(/\s+/g, " ");
+      if (!plate) return;
+
+      const localMatch = truckData.find(
+        (t) => t.license.trim().replace(/\s+/g, " ").toLowerCase() === plate.toLowerCase()
+      );
+      if (localMatch) {
+        if (busyTruckIds.has(localMatch.id)) {
+          setErrorMsg(`Truck ${localMatch.license} already has an open trip on site.`);
+          return;
+        }
+        setErrorMsg(null);
+        selectTruckById(String(localMatch.id));
+        setMessage(`Selected truck ${localMatch.license}.`);
+        return;
+      }
+
+      setSavingTruck(true);
+      setErrorMsg(null);
+      try {
+        const created = await quickCreateTruck(plate);
+        setTruckData((prev) =>
+          prev.some((t) => t.id === created.id) ? prev : [created, ...prev]
+        );
+        if (busyTruckIds.has(created.id)) {
+          setErrorMsg(`Truck ${created.license} already has an open trip on site.`);
+          return;
+        }
+        selectTruckById(String(created.id));
+        setMessage(
+          created.existing
+            ? `Selected existing truck ${created.license}.`
+            : `Truck ${created.license} saved and selected.`
+        );
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to save truck");
+      } finally {
+        setSavingTruck(false);
+      }
+    },
+    [truckData, busyTruckIds, selectTruckById]
+  );
 
   async function confirmDeleteOrder() {
     if (!deleteTarget) return;
@@ -549,7 +605,7 @@ export default function TruckEntry() {
             Number(newSiloNo),
             newOrderNo ? Number(newOrderNo) : null,
             newDriverId ? Number(newDriverId) : null,
-            newLoadingPoint ? Number(newLoadingPoint) : null
+            newLoadingPoint || null
           );
         } catch (err: unknown) {
           const conflict = err as Error & { code?: string; orderId?: number };
@@ -780,21 +836,16 @@ export default function TruckEntry() {
               </label>
               <SearchableSelect
                 value={newTruckId}
-                onChange={(v) => {
-                  setNewTruckId(v);
-                  // Propose the driver assigned to this truck; the operator can change it.
-                  const usual =
-                    drivers.find((d) => String(d.truck_id) === v && d.status === "Active") ??
-                    drivers.find((d) => String(d.truck_id) === v);
-                  setNewDriverId(usual ? String(usual.id) : "");
-                  if (activeOrder?.status === "awaiting_first") clearActiveOrder();
-                }}
+                onChange={selectTruckById}
                 options={truckOptions}
                 placeholder="Select or type truck plate"
-                emptyText="No free trucks — all have open trips"
+                emptyText="Type truck plate and press Enter to save"
                 disabled={isExitPhase}
                 icon={<Truck className="h-3.5 w-3.5" />}
                 testId="select-truck"
+                onCreateOption={(plate) => void handleQuickCreateTruck(plate)}
+                createLabel={(plate) => `Add truck "${plate}" (Press Enter)`}
+                creating={savingTruck}
               />
             </div>
 
@@ -928,7 +979,7 @@ export default function TruckEntry() {
                   if (activeOrder?.status === "awaiting_first") clearActiveOrder();
                 }}
                 options={loadingPointOptions}
-                placeholder="1, 2 or 3"
+                placeholder="1, 2, 3 or Intake 1-2"
                 disabled={isExitPhase}
                 icon={<MapPin className="h-3.5 w-3.5" />}
                 testId="select-loading-point"
@@ -1491,6 +1542,10 @@ export default function TruckEntry() {
         <MemoActionsDialog
           order={memoOrder}
           title="Trip completed"
+          onUpdated={(updated) => {
+            setMemoOrder(updated);
+            setLastCompleted((prev) => (prev?.id === updated.id ? updated : prev));
+          }}
           onClose={() => setMemoOrder(null)}
         />
 

@@ -85,6 +85,8 @@ def memo_values(trip: Mapping[str, Any]) -> Dict[str, str]:
         "date": _fmt_date(trip.get("second_ts") or trip.get("first_ts") or trip.get("created_at")),
         "clientName": str(trip.get("order_client_name") or ""),
         "product": product,
+        "poNumber": str(trip.get("po_number") or ""),
+        "productionReference": str(trip.get("production_ref") or ""),
         "entryWeight": _fmt_kg(trip.get("first_weight_kg")),
         "exitWeight": _fmt_kg(trip.get("second_weight_kg")),
         "netWeight": _fmt_kg(trip.get("net_kg")),
@@ -125,7 +127,7 @@ _STYLE = """
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body { margin: 0; padding: 0; background: #fff; color: #000; }
     body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; font-size: 11.5pt; }
-    .sheet { min-height: 271mm; display: flex; flex-direction: column; break-after: page; page-break-after: always; }
+    .sheet { min-height: 268mm; display: flex; flex-direction: column; break-after: page; page-break-after: always; }
     .sheet:last-child { break-after: auto; page-break-after: auto; }
     .ar { direction: rtl; unicode-bidi: isolate; font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
     .head { display: flex; justify-content: space-between; align-items: flex-start; }
@@ -135,20 +137,20 @@ _STYLE = """
     .brand { text-align: right; }
     .brand img { width: 37mm; display: block; margin-left: auto; }
     .qms { margin-top: 1.5mm; font-size: 7.5pt; font-weight: 700; line-height: 1.35; }
-    .top { display: flex; margin: 9mm 0 3mm; font-weight: 700; }
+    .top { display: flex; margin: 5.5mm 0 2.5mm; font-weight: 700; }
     .top > div { flex: 1; display: flex; align-items: baseline; gap: 3mm; padding: 0 2mm; }
     .top .v { flex: 1; text-align: center; font-weight: 600; border-bottom: 0.3mm solid #999; min-height: 6mm; }
-    .box { border: 0.5mm solid #000; margin-bottom: 4.5mm; }
-    .bar { background: #d9d9d9; border-bottom: 0.5mm solid #000; display: flex; justify-content: space-between; padding: 1.6mm 2.2mm; font-weight: 700; font-size: 12pt; }
+    .box { border: 0.5mm solid #000; margin-bottom: 3.2mm; }
+    .bar { background: #d9d9d9; border-bottom: 0.5mm solid #000; display: flex; justify-content: space-between; padding: 1.4mm 2.2mm; font-weight: 700; font-size: 12pt; }
     .row { display: flex; }
     .row + .row { border-top: 0.5mm solid #000; }
-    .cell { flex: 1; padding: 1.6mm 2.2mm 2mm; min-height: 15.5mm; }
+    .cell { flex: 1; padding: 1.3mm 2.2mm 1.5mm; min-height: 13.5mm; }
     .cell + .cell { border-left: 0.5mm solid #000; }
     .lbl { display: flex; justify-content: space-between; font-weight: 700; font-size: 10.5pt; }
-    .val { margin-top: 1.2mm; min-height: 6.5mm; border-bottom: 0.3mm solid #999; font-size: 12pt; font-weight: 600; text-align: center; unicode-bidi: plaintext; }
+    .val { margin-top: 1mm; min-height: 5.8mm; border-bottom: 0.3mm solid #999; font-size: 12pt; font-weight: 600; text-align: center; unicode-bidi: plaintext; }
     .notes { margin-top: auto; }
-    .notes .val { text-align: start; border-bottom: 0; min-height: 13mm; padding: 1.5mm 2.2mm; margin: 0; white-space: pre-wrap; font-weight: 500; }
-    .foot { border-top: 0.4mm solid #000; margin-top: 5mm; padding-top: 1.5mm; text-align: center; font-size: 8pt; line-height: 1.5; }
+    .notes .val { text-align: start; border-bottom: 0; min-height: 11mm; padding: 1.5mm 2.2mm; margin: 0; white-space: pre-wrap; font-weight: 500; }
+    .foot { border-top: 0.4mm solid #000; margin-top: 3.5mm; padding-top: 1.5mm; text-align: center; font-size: 8pt; line-height: 1.5; }
     .foot .ar { display: block; }
 """
 
@@ -183,6 +185,8 @@ def _sheet(trip: Mapping[str, Any]) -> str:
             _section("Client &amp; Shipment", "بيانات العميل والشحنة", [
                 _cell("Client Name", "اسم العميل", v["clientName"], "clientName"),
                 _cell("Product", "المنتج", v["product"], "product"),
+                _cell("P.O. Number", "رقم أمر الشراء", v["poNumber"], "poNumber"),
+                _cell("Production Reference", "رقم أمر الانتاج", v["productionReference"], "productionReference"),
             ]),
             _section("Weights &amp; Quantities", "الأوزان والكميات", [
                 _cell("Exit Weight", "وزن الخروج", v["exitWeight"], "exitWeight")
