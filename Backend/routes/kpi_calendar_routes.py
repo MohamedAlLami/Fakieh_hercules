@@ -8,6 +8,7 @@ from models import db
 from sqlalchemy import text
 
 from config import SQLSERVER_BATCH_MATERIALS_TABLE
+from utils.kpi_pagination import product_code_sort_key
 from utils.timezone import (
     PRODUCTION_DAY_UTC_OFFSET_HOURS,
     parse_calendar_range,
@@ -94,7 +95,7 @@ def get_kpi_calendar_details():
           AND dbo.[{tbl}].[Batch Act Start] < :end_date
           AND lower(dbo.[{tbl}].[Product Name]) != 'not selected'
         GROUP BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
-        ORDER BY quantity_kg DESC
+        ORDER BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
         """
 
         rows = _fetchall(sql_query, {"start_date": start_utc, "end_date": end_utc})
@@ -109,6 +110,7 @@ def get_kpi_calendar_details():
             }
             for row in rows
         ]
+        details.sort(key=lambda r: product_code_sort_key(r["product_code"], r["product_name"]))
 
         return jsonify(details), 200
 
@@ -164,7 +166,7 @@ def get_kpi_calendar_product_summary():
         FROM dbo.[{tbl}]
         WHERE {where_sql}
         GROUP BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
-        ORDER BY dbo.[{tbl}].[Product Name], dbo.[{tbl}].[ProductCode]
+        ORDER BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
         """
         sql_totals = f"""
         SELECT COUNT(DISTINCT dbo.[{tbl}].[Batch GUID]) AS batch_count,
@@ -207,6 +209,7 @@ def get_kpi_calendar_product_summary():
             "errKg": f"{tot_err:.2f}",
             "errPercent": f"{tot_pct:.2f}",
         }
+        products.sort(key=lambda r: product_code_sort_key(r["productCode"], r["productName"]))
 
         return jsonify({"products": products, "totals": totals}), 200
 

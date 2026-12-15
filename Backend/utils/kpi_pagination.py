@@ -7,6 +7,7 @@ Query params (documented on routes):
 - Keyset (optional, ASC sort): after_* params for /kpi and /reports; before_* for DESC /csv-format-report
 """
 import os
+import re
 import base64
 import json
 from datetime import datetime
@@ -333,3 +334,20 @@ def keyset_filter_transfer_time_desc(model_cls, cursor: dict):
             )
         )
     return or_(*parts)
+
+
+_CODE_CHUNK_RE = re.compile(r"(\d+)")
+
+
+def product_code_sort_key(code, name="") -> tuple:
+    """Natural numeric sort key by product code (empty codes last), tie-breaking by product name."""
+    c = str(code or "").strip()
+    n = str(name or "").strip().lower()
+    if not c:
+        return (1, (), n)
+    parts = tuple(
+        (0, int(tok)) if tok.isdigit() else (1, tok.lower())
+        for tok in _CODE_CHUNK_RE.split(c)
+        if tok
+    )
+    return (0, parts, n)

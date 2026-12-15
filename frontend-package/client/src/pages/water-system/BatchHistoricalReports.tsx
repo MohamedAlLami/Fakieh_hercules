@@ -207,6 +207,17 @@ export function BatchHistoricalReports() {
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(50); // Increased from 10 to 50 to show more data
 
+  // Sort product summary rows by product code in numeric order (empty codes last).
+  const sortProductsByCode = (list: any[]) =>
+    [...list].sort((a: any, b: any) => {
+      const ca = String(a?.productCode ?? '').trim();
+      const cb = String(b?.productCode ?? '').trim();
+      if (!ca || !cb) return ca ? -1 : cb ? 1 : 0;
+      const cmp = ca.localeCompare(cb, undefined, { numeric: true });
+      if (cmp !== 0) return cmp;
+      return String(a?.productName ?? '').localeCompare(String(b?.productName ?? ''));
+    });
+
   // Simple aggregation functions (defined at the top) - matching old system exactly
   const aggregateByProduct = (data: any[], period: string) => {
     const groups: { [key: string]: any } = {};
@@ -248,7 +259,7 @@ export function BatchHistoricalReports() {
       group.errPercent = group.sumSP !== 0 ? ((group.errKg / group.sumSP) * 100).toFixed(2) : "0.00";
     });
 
-    return Object.values(groups);
+    return sortProductsByCode(Object.values(groups));
   };
 
   const aggregateByMaterial = (data: any[]) => {
@@ -957,19 +968,19 @@ export function BatchHistoricalReports() {
   // Prefer SQL product-summary (matches Batch Calendar); fall back to client aggregate
   const dailyData = useMemo(() => {
     if (activeTab !== "Daily Report") return [];
-    if (dailyProductSummary.length > 0) return dailyProductSummary;
+    if (dailyProductSummary.length > 0) return sortProductsByCode(dailyProductSummary);
     return aggregateByProduct(dailyReportData, 'day');
   }, [dailyProductSummary, dailyReportData, activeTab]);
 
   const weeklyData = useMemo(() => {
     if (activeTab !== "Weekly") return [];
-    if (weeklyProductSummary.length > 0) return weeklyProductSummary;
+    if (weeklyProductSummary.length > 0) return sortProductsByCode(weeklyProductSummary);
     return aggregateByProduct(weeklyReportData, 'week');
   }, [weeklyProductSummary, weeklyReportData, activeTab]);
 
   const monthlyData = useMemo(() => {
     if (activeTab !== "Monthly") return [];
-    if (monthlyProductSummary.length > 0) return monthlyProductSummary;
+    if (monthlyProductSummary.length > 0) return sortProductsByCode(monthlyProductSummary);
     return aggregateByProduct(monthlyReportData, 'month');
   }, [monthlyProductSummary, monthlyReportData, activeTab]);
 

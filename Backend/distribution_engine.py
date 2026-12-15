@@ -23,6 +23,7 @@ from models import db
 from models.distribution import DistributionRule
 from models.kpi_material import KPIMaterial
 import smtp_config
+from utils.kpi_pagination import product_code_sort_key
 from utils.timezone import format_saudi_display, historical_report_window, rule_window_utc
 
 logger = logging.getLogger(__name__)
@@ -171,7 +172,7 @@ def _fetch_product_summary_sql(from_dt, to_dt):
         FROM dbo.[{tbl}]
         WHERE {where_sql}
         GROUP BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
-        ORDER BY dbo.[{tbl}].[Product Name], dbo.[{tbl}].[ProductCode]
+        ORDER BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
         """
     )
     sql_totals = text(
@@ -205,6 +206,7 @@ def _fetch_product_summary_sql(from_dt, to_dt):
             'Err Kg': f'{err_kg:.2f}',
             'Err %': f'{err_pct:.2f}',
         })
+    rows.sort(key=lambda r: product_code_sort_key(r['Product Code'], r['Product Name']))
 
     tot_sp = float(total_row.sum_sp or 0) if total_row else 0.0
     tot_act = float(total_row.sum_act or 0) if total_row else 0.0
@@ -262,6 +264,7 @@ def _aggregate_by_product(from_dt, to_dt):
             'Err Kg': f"{err_kg:.2f}",
             'Err %': f"{err_pct:.2f}",
         })
+    rows.sort(key=lambda r: product_code_sort_key(r['Product Code'], r['Product Name']))
     return columns, rows
 
 

@@ -1,6 +1,6 @@
 """Build a paste-proof PowerShell update script for Fakieh production.
 
-    python prod-scripts/build_update.py [--profile orders|weighbridge] <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
+    python prod-scripts/build_update.py [--profile orders|weighbridge|reports] <name> <out.ps1> <base-commit>[,<base-commit>...] <file> [<file> ...]
 
 Each <file> (path from the repo root) is shipped as it is in the working tree. The script only writes
 when every file on the server equals that file at one of the base commits (line endings ignored), or
@@ -61,6 +61,24 @@ def _verify_lines(profile: str, name: str) -> list[str]:
             f"Write-Host \"{name}: installed. To undo at any time, run: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Green",
             "}",
         ]
+    if profile == "reports":
+        return base + [
+            "$sDate = (Get-Date).AddDays(-7).ToString('yyyy-MM-dd')",
+            "$eDate = (Get-Date).AddDays(1).ToString('yyyy-MM-dd')",
+            "$calUrl = \"$Api/kpi_calendar/product-summary?startDate=$sDate&endDate=$eDate\"",
+            "$repUrl = \"$Api/reports/product-summary?startDate=${sDate}T00:00:00Z&endDate=${eDate}T00:00:00Z\"",
+            "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
+            "  Start-Sleep -Seconds 2",
+            "  try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri $calUrl; $ok = ($r.StatusCode -eq 200) } catch {}",
+            "}",
+            "if (-not $ok) { Write-Host \"CHECK FAILED: the backend does not answer at $Api. To undo: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Red; return }",
+            "$cal = Invoke-RestMethod -Method Get -TimeoutSec 20 -Uri $calUrl",
+            "$rep = Invoke-RestMethod -Method Get -TimeoutSec 20 -Uri $repUrl",
+            "$codes = @($cal.products | Select-Object -First 10 | ForEach-Object { if ($_.productCode) { $_.productCode } else { '(empty)' } })",
+            "Write-Host (\"Backend report checks passed (calendar products={0}, report products={1}, first codes=[{2}]).\" -f @($cal.products).Count, @($rep.products).Count, ($codes -join ', ')) -ForegroundColor Green",
+            f"Write-Host \"{name}: installed. To undo at any time, run: & '$bk\\ROLLBACK.ps1'\" -ForegroundColor Green",
+            "}",
+        ]
     return base + [
         "for ($i = 0; $i -lt 60 -and -not $ok; $i++) {",
         "  Start-Sleep -Seconds 2",
@@ -77,7 +95,7 @@ def _verify_lines(profile: str, name: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--profile", choices=("orders", "weighbridge"), default="orders")
+    parser.add_argument("--profile", choices=("orders", "weighbridge", "reports"), default="orders")
     parser.add_argument("name")
     parser.add_argument("out", type=Path)
     parser.add_argument("bases")

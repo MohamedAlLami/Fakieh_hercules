@@ -24,6 +24,7 @@ from utils.kpi_pagination import (
     order_by_act_start_asc,
     order_by_transfer_time_asc,
     order_by_transfer_time_desc,
+    product_code_sort_key,
 )
 
 kpi_material_bp = Blueprint("kpi_material", __name__)
@@ -394,7 +395,7 @@ def get_reports_product_summary():
             FROM dbo.[{tbl}]
             WHERE {where_sql}
             GROUP BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
-            ORDER BY dbo.[{tbl}].[Product Name], dbo.[{tbl}].[ProductCode]
+            ORDER BY dbo.[{tbl}].[ProductCode], dbo.[{tbl}].[Product Name]
             """
         )
         sql_totals = text(
@@ -441,6 +442,7 @@ def get_reports_product_summary():
             "errKg": f"{tot_err:.2f}",
             "errPercent": f"{tot_pct:.2f}",
         }
+        products.sort(key=lambda r: product_code_sort_key(r["productCode"], r["productName"]))
 
         return jsonify({"products": products, "totals": totals}), 200
 
